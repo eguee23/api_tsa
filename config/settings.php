@@ -5,7 +5,7 @@ $logDate = new DateTime();
 return [
 
     "settings"=>[
-        "displayErrorDetails"=>true,
+        "displayErrorDetails"=> defined("APP_DEBUG") && APP_DEBUG === true,
         "logErrors"=>true,
         "logErrorDetails"=>true,
         "determineRouteBeforeAppMiddleWare"=>true

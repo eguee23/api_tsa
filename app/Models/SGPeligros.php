@@ -16,6 +16,7 @@ class SGPeligros extends  Model
     "consecuencias",
     "id_empresa",
     "id_clasificacion",
+    "activo",
 	"created_at",
 	"updated_at"];
     

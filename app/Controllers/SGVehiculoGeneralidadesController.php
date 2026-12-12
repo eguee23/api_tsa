@@ -10,6 +10,8 @@ use Psr\Http\Message\RequestInterface as Request;
 use Respect\Validation\Validator as v;
 use App\Validation\Validator;
 use Illuminate\Database\QueryException;
+use App\Security\AuthUser;
+use App\Security\PermisoGuard;
 
 
 class SGVehiculoGeneralidadesController
@@ -42,17 +44,28 @@ class SGVehiculoGeneralidadesController
 	}
 
 	public function editDisctTrailer(Request $request , Response $response , $id){
+		$acceso = PermisoGuard::editableVehiculo(AuthUser::fromRequest($request) , CustomRequestHandler::routeId($id));
+		if(is_string($acceso))
+		{
+			return $this->customResponse->is400Response($response , $acceso);
+		}
+		if(CustomRequestHandler::getParam($request , "item") !== "Inspección de trailer")
+		{
+			return $this->customResponse->is400Response($response , "Solo la inspección de trailer admite No aplica");
+		}
+		$id = $acceso[0]->permiso_vehiculo_id;
+
 		/**
 		 * select hsvg.vehiculo_generalidades_id  FROM han_sg_vehiculos_generalidades hsvg inner join han_sg_generalidades hsg on hsg.id_generalidades = hsvg.generalidades_id 
          * WHERE hsg.item = "Inspección de trailer" and hsvg.permiso_vehiculo_id = 690
 		 */
 		$getDisct = $this->vehiculoGeneralidades->selectRaw("han_sg_vehiculos_generalidades.vehiculo_generalidades_id")
 							->join("han_sg_generalidades" , "han_sg_generalidades.id_generalidades", "=", "han_sg_vehiculos_generalidades.generalidades_id")
-							->where(["han_sg_vehiculos_generalidades.permiso_vehiculo_id" => $id])
+							->where("han_sg_vehiculos_generalidades.permiso_vehiculo_id" , "=" , $id)
 							->where(["han_sg_generalidades.item"=>CustomRequestHandler::getParam($request , "item")])->get();
-		foreach($getDisct as $item)
+		if($getDisct->count() > 0)
 		{
-			$this->vehiculoGeneralidades->where(["vehiculo_generalidades_id"=>$item->vehiculo_generalidades_id])->update([
+			$this->vehiculoGeneralidades->whereIn("vehiculo_generalidades_id" , $getDisct->pluck("vehiculo_generalidades_id")->all())->update([
 				"inspeccion" => "Na"
 			]);
 		}
@@ -123,8 +136,26 @@ where han_sg_generalidades.item = 'Otros'*/
 
 		try{
 
-			$this->vehiculoGeneralidades->where(["vehiculo_generalidades_id"=>$id])->update([
-				"inspeccion" => CustomRequestHandler::getParam($request , "inspeccion")
+			$fila = $this->vehiculoGeneralidades->where("vehiculo_generalidades_id" , "=" , CustomRequestHandler::routeId($id))->first();
+			if(!$fila)
+			{
+				return $this->customResponse->is400Response($response , "Ítem no encontrado");
+			}
+
+			$acceso = PermisoGuard::editableVehiculo(AuthUser::fromRequest($request) , $fila->permiso_vehiculo_id);
+			if(is_string($acceso))
+			{
+				return $this->customResponse->is400Response($response , $acceso);
+			}
+
+			$valor = CustomRequestHandler::getParam($request , "inspeccion");
+			if(!in_array($valor , ["Bueno" , "Malo" , "Na"] , true))
+			{
+				return $this->customResponse->is400Response($response , "Valor de inspección inválido");
+			}
+
+			$this->vehiculoGeneralidades->where("vehiculo_generalidades_id" , "=" , $fila->vehiculo_generalidades_id)->update([
+				"inspeccion" => $valor
 			]);
 
 			$responseMessage = "actualizado";

@@ -11,6 +11,8 @@ use Psr\Http\Message\ResponseInterface as Response;
 use Psr\Http\Message\RequestInterface as Request;
 use Respect\Validation\Validator as v;
 use App\Validation\Validator;
+use App\Security\AuthUser;
+use App\Security\SessionCookie;
 
 class AuthController  
 {
@@ -34,22 +36,43 @@ class AuthController
         $this->rol = new RolesController();
     }
 
-    ##validat token despues de loguin pero con mail
-    public function Validate(Request $request , Response $response , $jwt)
+    /**
+     * ENDPOINT GET /auth/session
+     * El JWT llega en la cookie HttpOnly (ya validado por el middleware).
+     * Devuelve usuario y menú, y renueva la cookie si el token tiene más de 30 min.
+     */
+    public function session(Request $request , Response $response)
     {
-        $getDecodeJWT = GenerateTokenController::decodeToken($jwt["jwt"]);
+        $usuario = AuthUser::fromRequest($request);
 
-        $responseMessage = $jwt["jwt"];
+        if(!$usuario || $usuario->active == 0)
+        {
+            $response = SessionCookie::clear($request , $response);
+            return $this->customResponse->is401Response($response , "Sesión no válida");
+        }
 
-        #enviar información usuario
-       $getUsuario = $this->getUsuario($getDecodeJWT->jti);
+        $token = (array) $request->getAttribute("token");
 
-       #recuperar menu del logueado
-       $getMenu = $this->getMenu($getDecodeJWT->jti);
+        if(isset($token["iat"]) && time() - (int) $token["iat"] > 1800)
+        {
+            $remember = !empty($token["rem"]);
+            $jwt = GenerateTokenController::generateToken($usuario->email , $remember);
+            $response = SessionCookie::set($request , $response , $jwt , $remember , time() + GenerateTokenController::HORAS_SESION * 3600);
+        }
 
-       return $this->customResponse->is200ResponseLogin($response,$responseMessage , $getUsuario , $getMenu);
-   
+        return $this->customResponse->is200ResponseLogin($response , "ok" , $this->getUsuario($usuario->email) , $this->getMenu($usuario->email));
     }
+
+    /**
+     * ENDPOINT POST /auth/logout  (público: debe funcionar aunque el token ya venció)
+     */
+    public function logout(Request $request , Response $response)
+    {
+        $response = SessionCookie::clear($request , $response);
+
+        return $this->customResponse->is200Response($response , "sesión cerrada");
+    }
+
     //ENDPOTIN POST Registrar uusuario
     public function Register(Request $request,Response $response)
     {
@@ -148,9 +171,12 @@ class AuthController
        }
        #recuperar menu del logueado
        $getMenu = $this->getMenu($email);
-       #generación de token
-       $responseMessage = GenerateTokenController::generateToken($email);
-       return $this->customResponse->is200ResponseLogin($response,$responseMessage , $getUsuario , $getMenu);
+       #generación de token: viaja SOLO en la cookie HttpOnly, nunca en el cuerpo
+       $remember = filter_var(CustomRequestHandler::getParam($request , "remember" , false) , FILTER_VALIDATE_BOOLEAN);
+       $jwt = GenerateTokenController::generateToken($email , $remember);
+       $response = SessionCookie::set($request , $response , $jwt , $remember , time() + GenerateTokenController::HORAS_SESION * 3600);
+
+       return $this->customResponse->is200ResponseLogin($response , "ok" , $getUsuario , $getMenu);
     }
 
     #function informacion del usuario
@@ -218,65 +244,49 @@ class AuthController
         return true;
     }
 
+    const RECOVERY_SEGUNDOS = 360;
+    const RECOVERY_INTENTOS = 5;
+    const RECOVERY_RESPUESTA = "Si el correo está registrado y activo, enviamos un código de verificación";
+
     /**
-     * ENDPOINT POST recovery*/
+     * ENDPOINT POST /auth/recovery { email }
+     * Envía un código al correo. Responde lo mismo exista o no el correo (evita
+     * descubrir qué correos están registrados) y NUNCA devuelve un token.
+     */
     public function recovery(Request $request , Response $response)
     {
         $this->validator->validate($request , [
-            "email" => v::notEmpty()
+            "email" => v::notEmpty()->email()
         ]);
 
         if ($this->validator->failed()) {
-            
-            $responseMessage = $this->validator->errors;
-
-            return $this->customResponse->is400Response($response , $responseMessage);
+            return $this->customResponse->is400Response($response , "Ingrese un correo válido");
         }
 
-        //validar si existe el correo
-            $existMail = $this->EmailExist(CustomRequestHandler::getParam($request , "email"));
+        $email = CustomRequestHandler::getParam($request , "email");
+        $user = $this->user->where("email" , "=" , $email)->where("active" , "!=" , 0)->first();
 
-            if (!$existMail) {
-
-                $responseMessage = "Correo inválido";
-
-                return $this->customResponse->is400Response($response , $responseMessage);
-            }
-        //validar si esta activo
-            $mailActivo = $this->verifyActive(CustomRequestHandler::getParam($request , "email"));
-
-            if (!$mailActivo) {
-                
-                $responseMessage = "Correo Inactivo";
-
-                return $this->customResponse->is400Response($response , $responseMessage);
-            }
-
-            //recuperar infor de cliente
-            $getUser = $this->getUsuario(CustomRequestHandler::getParam($request , "email"));
-
-            $id = '';
-
-            foreach($getUser as $item)
+        if ($user)
+        {
+            // Máximo un código por minuto
+            $pasados = $user->fecha_caducidad ? time() - strtotime($user->fecha_caducidad) : PHP_INT_MAX;
+            if (!empty($user->token_pw) && $pasados < 60)
             {
-                $id = $item->id;
+                return $this->customResponse->is400Response($response , "Espere ".(60 - $pasados)." segundos para pedir otro código");
             }
+
             $token = $this->generateTokenFirma();
-            
-            $this->mailRecovery(CustomRequestHandler::getParam($request , "email") , $token);
 
-
-
-            //generar token
-            $this->user->where("id" , "=" , $id)->update([
-                "token_pw" => $token ,
+            $this->user->where("id" , "=" , $user->id)->update([
+                "token_pw" => $token,
+                "token_intentos" => 0,
                 "fecha_caducidad" => date("Y-m-d H:i:s")
             ]);
 
+            $this->mailRecovery($email , $token);
+        }
 
-            $responseMessage =  GenerateTokenController::generateToken(CustomRequestHandler::getParam($request , "email"));
-
-            $this->customResponse->is200Response($response , $responseMessage);
+        return $this->customResponse->is200Response($response , self::RECOVERY_RESPUESTA);
     }
 
     public function mailRecovery($destination , $token)
@@ -294,7 +304,8 @@ class AuthController
 
         $msm = 'Apreciado Cliente:<br>
                 Reciba una cordial saludo.<br>
-                este es su código de validacion: '.$token.' para recuperar su cuenta.';
+                este es su código de validacion: '.$token.' para recuperar su cuenta.<br>
+                Vence en 6 minutos. Si usted no lo solicitó, ignore este correo.';
         $msm = wordwrap($msm , 70);
 
         if(!mail($destination ,$subject , $msm , $cabeceras))
@@ -307,8 +318,10 @@ class AuthController
     }
 
     /**
-     * ENDPOINT POST VALIDATE TOKEN
-    */
+     * ENDPOINT POST /auth/recoveryT/tokevalidate { email , token }
+     * Valida el código (máx. 6 min y 5 intentos) y entrega un token de un solo
+     * uso, válido 10 min, que solo sirve para /auth/recoveryP/newPassword.
+     */
     public function tokenValidateRecovery(Request $request , Response $response)
     {
         $this->validator->validate($request , [
@@ -317,92 +330,89 @@ class AuthController
         ]);
 
         if ($this->validator->failed()) {
-            
-            $responseMessage = $this->validator->errors;
-
-            return $this->customResponse->is400Response($response , $responseMessage);
+            return $this->customResponse->is400Response($response , "Ingrese el código");
         }
+
         $email = CustomRequestHandler::getParam($request , "email");
+        $codigo = strtolower(trim((string) CustomRequestHandler::getParam($request , "token")));
 
-        $token = CustomRequestHandler::getParam($request , "token");
+        $user = $this->user->where("email" , "=" , $email)->where("active" , "!=" , 0)->first();
 
-        #traemos info de cliente
-        $getUser = $this->user->selectRaw("token_pw , fecha_caducidad")->where("email" , "=" , $email)->get();
-
-        $user = array();
-
-        foreach($getUser as $item)
+        if (!$user || empty($user->token_pw) || empty($user->fecha_caducidad))
         {
-            $user["token_pw"] = $item->token_pw;
-
-            $user["fecha"] = $item->fecha_caducidad;
+            return $this->customResponse->is400Response($response , "Código inválido o vencido, solicite uno nuevo");
         }
 
-        #fecha de expiracion
-        $fecha_caducidad = date("Y-m-d H:i:s");
-
-        #reduccion de fechacliente con fecha caducidad
-        $residuoFechas = strtotime($fecha_caducidad) - strtotime($user["fecha"]);
-
-        #validamos el valor inferior a 120 segundo
-        if($residuoFechas > 360)
+        if (time() - strtotime($user->fecha_caducidad) > self::RECOVERY_SEGUNDOS || (int) $user->token_intentos >= self::RECOVERY_INTENTOS)
         {
-            $responseMessage = "Token Expired";
-
-            return $this->customResponse->is400Response($response , $responseMessage);
-        }
-        #validamos si el token es igual al enviado
-        $token_pw = $token;
-
-        if($user["token_pw"] != $token_pw)
-        {
-            $responseMessage = "token errado";
-
-            return $this->customResponse->is400Response($response , $responseMessage);
+            $this->user->where("id" , "=" , $user->id)->update(["token_pw" => null]);
+            return $this->customResponse->is400Response($response , "Código inválido o vencido, solicite uno nuevo");
         }
 
-        $responseMessage = "validado";
+        if (!hash_equals((string) $user->token_pw , $codigo))
+        {
+            $this->user->where("id" , "=" , $user->id)->increment("token_intentos");
+            $restantes = self::RECOVERY_INTENTOS - ((int) $user->token_intentos + 1);
+            return $this->customResponse->is400Response($response , $restantes > 0 ? "Código incorrecto. Le quedan ".$restantes." intentos" : "Código inválido o vencido, solicite uno nuevo");
+        }
 
-        $this->customResponse->is200Response($response  , $responseMessage);
+        // Código consumido: no se puede reutilizar
+        $this->user->where("id" , "=" , $user->id)->update(["token_pw" => null , "token_intentos" => 0]);
+
+        return $this->customResponse->is200Response($response , [
+            "reset_token" => GenerateTokenController::generateResetToken($user->email , $user->password)
+        ]);
     }
 
     /**
-     * ENDPOINT POST NUEVA PASSWORD
-     * */
+     * ENDPOINT POST /auth/recoveryP/newPassword { reset_token , password }
+     * El correo sale del token de restablecimiento, nunca del cuerpo.
+     */
     public function newPassword(Request $request , Response $response)
     {
         $this->validator->validate($request , [
             "password" => v::notEmpty(),
-            "email" => v::notEmpty()
+            "reset_token" => v::notEmpty()
         ]);
 
         if ($this->validator->failed()) {
-            
-            $responseMessage = $this->validator->errors;
-
-            return $this->customResponse->is400Response($response , $responseMessage);
+            return $this->customResponse->is400Response($response , "Datos incompletos");
         }
 
-        $email = CustomRequestHandler::getParam($request , "email");
-        //buscar cliente
-        $user = $this->user->where("email" , "=" , $email)->get();
-
-        foreach($user as $item)
+        $reset = GenerateTokenController::decodeResetToken(CustomRequestHandler::getParam($request , "reset_token"));
+        if (!$reset)
         {
-            $id = $item->id;
+            return $this->customResponse->is400Response($response , "El enlace de recuperación venció, inicie de nuevo");
         }
 
-        $passwordHash = $this->hashPassword(CustomRequestHandler::getParam($request  , "password"));
+        $user = $this->user->where("email" , "=" , $reset->sub)->where("active" , "!=" , 0)->first();
 
-        $this->user->where("id" , "=" ,$id)->update([
-            "password" => $passwordHash
+        // pwh: el token deja de servir en cuanto la contraseña cambia (un solo uso)
+        if (!$user || !hash_equals($reset->pwh , hash("sha256" , (string) $user->password)))
+        {
+            return $this->customResponse->is400Response($response , "El enlace de recuperación ya fue usado, inicie de nuevo");
+        }
+
+        $password = (string) CustomRequestHandler::getParam($request , "password");
+        if (!$this->passwordSegura($password))
+        {
+            return $this->customResponse->is400Response($response , "La contraseña debe tener mínimo 8 caracteres, mayúscula, minúscula, número y un símbolo");
+        }
+
+        $this->user->where("id" , "=" , $user->id)->update([
+            "password" => $this->hashPassword($password)
         ]);
 
-        $responseMessage = "contraseña actualizada";
+        return $this->customResponse->is200Response($response , "contraseña actualizada");
+    }
 
-        $this->customResponse->is200Response($response , $responseMessage );
-
-
+    private function passwordSegura($password)
+    {
+        return mb_strlen($password) >= 8
+            && preg_match('/[A-Z]/' , $password)
+            && preg_match('/[a-z]/' , $password)
+            && preg_match('/\d/' , $password)
+            && preg_match('/[^A-Za-z0-9]/' , $password);
     }
 
 

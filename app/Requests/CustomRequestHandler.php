@@ -35,4 +35,19 @@ class CustomRequestHandler
         return $result;
     }
 
+    /**
+     * En Slim 3 el tercer argumento del controlador es el arreglo de
+     * parámetros de la ruta (['id' => 123]), no el número.
+     * Ojo: (int) de un arreglo da 1, nunca usarlo directamente.
+     */
+    public static function routeId($args , $key = "id")
+    {
+        if(is_array($args))
+        {
+            return isset($args[$key]) ? (int) $args[$key] : 0;
+        }
+
+        return (int) $args;
+    }
+
 }

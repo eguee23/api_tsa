@@ -1,5 +1,11 @@
 <?php
 
+// Responde los preflight CORS (OPTIONS). Sin esto Slim devuelve 405 y el navegador
+// bloquea las peticiones del front (login con JSON, peticiones con X-Auth-Token).
+$app->options('/{routes:.+}', function ($request, $response) {
+    return $response;
+});
+
 /*$app->post("/create-guest","GuestEntryController:createGuest");
 
 $app->get("/view-guests" ,"GuestEntryController:viewGuests");
@@ -18,7 +24,8 @@ $app->group("/auth",function() use ($app){
 
     $app->post("/login","AuthController:Login");
     $app->post("/register","AuthController:Register");
-    $app->get("/validate/{jwt}" , "AuthController:Validate");
+    $app->get("/session" , "AuthController:session");
+    $app->post("/logout" , "AuthController:logout");
     $app->post("/recovery" , "AuthController:recovery");
     $app->post("/recoveryT/tokevalidate" , "AuthController:tokenValidateRecovery");
     $app->post("/recoveryP/newPassword" , "AuthController:newPassword");
@@ -101,6 +108,13 @@ $app->group("/usuarios" , function() use($app){
     #buscar usuarios por nombre y empresa
     $app->post("/find/name/empresa" , "UsuarioController:findNameAndEmpresa");
     $app->post("/imagen/update" , "UsuarioController:changeImagen");
+    #perfil propio (siempre el usuario de la sesión)
+    $app->get("/me" , "PerfilController:me");
+    $app->patch("/me/password" , "PerfilController:cambiarPassword");
+    $app->patch("/me/contacto" , "PerfilController:contacto");
+    $app->post("/me/imagen" , "PerfilController:imagen");
+    $app->post("/me/llave" , "PerfilController:llave");
+    $app->post("/me/telegram/{accion}" , "PerfilController:telegram");
 });
 
 //roles
@@ -134,11 +148,15 @@ $app->group("/seguridad" , function() use ($app){
     $app->get("/preguntas/empleadosaptitud/{id}" , "SGEmpleadoAptitudController:find_by_id_permiso_aptitud");
     $app->get("/preguntas/findbypermisoempleado" , "SGPermisoAptitudController:find_by_permiso_and_empleado");
     $app->post("/preguntas/create" , "SGPermisoAptitudController:create");
+    $app->post("/preguntas/init" , "SGPermisoAptitudController:init");
+    $app->post("/preguntas/responder" , "SGPermisoAptitudController:responder");
 
     #Reportes
     $app->post("/reportes/treeNode" , "SGReportesController:treeNode");
     $app->get("/reportes/kilometros" , "SGReportesController:reporte_vehiculo_kilometraje");
     $app->get("/reportes/vehiculos" , "SGReportesController:reporte_permiso_vehicular");
+    $app->get("/reportes/vehiculos/resumen" , "SGReportesController:resumen_flota");
+    $app->get("/reportes/permisos/indicadores" , "SGIndicadoresPermisosController:indicadores");
 
     #observaciones
     $app->post("/observacion/save" , "SGObservacionController:save");
@@ -150,12 +168,18 @@ $app->group("/seguridad" , function() use ($app){
     #clasificaciones
     $app->post("/clasificacion/save" , "SGClasificacionController:save");
     $app->get("/clasificacion/list" , "SGClasificacionController:list");
+    $app->patch("/clasificacion/{id}" , "SGClasificacionController:update");
+    $app->delete("/clasificacion/{id}" , "SGClasificacionController:delete");
     #peligros
+    $app->get("/peligro/catalogo" , "SGPeligroController:catalogo");
     $app->post("/peligro/save" , "SGPeligroController:save");
+    $app->patch("/peligro/{id}" , "SGPeligroController:update");
+    $app->patch("/peligro/{id}/estado" , "SGPeligroController:estado");
     $app->post("/peligro/list" , "SGPeligroController:list");
     $app->delete("/peligro/deleteById/{id}" , "SGPeligroController:deleteById");
     #controles
     $app->post("/controles/save" , "SGControlesController:save");
+    $app->patch("/controles/{id}" , "SGControlesController:update");
     $app->get("/controles/findByPeligro/{id}" , "SGControlesController:findByPeligro");
     $app->delete("/controles/deleteById/{id}" , "SGControlesController:deleteById");
 
@@ -164,6 +188,9 @@ $app->group("/seguridad" , function() use ($app){
     $app->get("/generalidades/disct/{id}" , "SGGeneralidadesController:tipoDisct");
     $app->post("/generalidades/findByTipo" , "SGGeneralidadesController:findByTipo");
     $app->post("/generalidades/save" , "SGGeneralidadesController:save");
+    $app->get("/generalidades/catalogo" , "SGGeneralidadesController:catalogo");
+    $app->patch("/generalidades/{id}" , "SGGeneralidadesController:update");
+    $app->patch("/generalidades/{id}/estado" , "SGGeneralidadesController:estado");
 
     #permiso de trabajo
     $app->post("/permiso/save" , "SGPermisoController:save");
@@ -203,14 +230,30 @@ $app->group("/seguridad" , function() use ($app){
     $app->post("/empleadoGeneralidades/findByEmpleadoAndPermisoAndTipo" , "SGEmpleadoGeneralidadesController:findByEmpleadoAndPermisoAndTipo");
     $app->post("/empleadoGeneralidades/findByEmpleadoPermisoTrabajoIsNotNull" , "SGEmpleadoGeneralidadesController:findByEmpleadoPermisoTrabajoIsNotNull");
     $app->patch("/empleadoGeneralidades/editActive/{id}" , "SGEmpleadoGeneralidadesController:editActive");
+    $app->post("/empleadoGeneralidades/preoperacional" , "SGEmpleadoGeneralidadesController:preoperacional");
+    $app->post("/empleadoGeneralidades/preoperacional/guardar" , "SGEmpleadoGeneralidadesController:guardarPreoperacional");
 
     #empresa
     $app->get("/empresa/list" , "SGEmpresaController:list");
+    $app->get("/empresa/config" , "SGEmpresaController:config");
     $app->patch("/empresa/updated/{id}" , "SGEmpresaController:updated");
 
     #emailsend
     $app->post("/sendMail/tokenFirma" , "SGEmailController:sendMailFirma");
     $app->post("/tokenFirma/validate" , "SGEmailController:validateToken");
+    $app->post("/firma/empleado/panel" , "SGFirmaEmpleadoController:panel");
+
+    #notificaciones telegram (token de firma)
+    $app->get("/telegram/config" , "SGTelegramController:getConfig");
+    $app->post("/telegram/config" , "SGTelegramController:saveConfig");
+    $app->post("/telegram/probar" , "SGTelegramController:probar");
+    $app->get("/telegram/usuarios" , "SGTelegramController:usuarios");
+    $app->post("/telegram/usuarios/{id}/enlace" , "SGTelegramController:generarEnlace");
+    $app->post("/telegram/usuarios/{id}/vincular" , "SGTelegramController:vincularManual");
+    $app->post("/telegram/usuarios/{id}/prueba" , "SGTelegramController:prueba");
+    $app->delete("/telegram/usuarios/{id}" , "SGTelegramController:desvincular");
+    $app->post("/telegram/sincronizar" , "SGTelegramController:sincronizar");
+    $app->get("/telegram/historial" , "SGTelegramController:historial");
 
     #vehiculos
     $app->post("/vehiculo/save" , "SGVehiculoController:save");
@@ -226,6 +269,8 @@ $app->group("/seguridad" , function() use ($app){
     $app->get("/permisosVehiculos/findByPermiso/{id}" , "SGPermisosVehiculoController:findByPermiso");
     $app->delete("/permisosVehiculos/delete/{id}" , "SGPermisosVehiculoController:delete");
     $app->patch("/permisosVehiculos/updated/{id}" , "SGPermisosVehiculoController:updated");
+    $app->post("/permisosVehiculos/panel" , "SGPermisosVehiculoController:panel");
+    $app->post("/permisosVehiculos/inspeccion/guardar" , "SGPermisosVehiculoController:guardarInspeccion");
     
     #generalidesvehiculo
     $app->get("/vehiculoGeneralidades/disctItem/{id}" , "SGVehiculoGeneralidadesController:disctGeneralidades");
@@ -239,6 +284,11 @@ $app->group("/seguridad" , function() use ($app){
     $app->get("/documento/{id}" , "SGDocumentoController:getDocumentoUrl");
 
     #firmas
+    $app->get("/firmas/panel" , "SGFirmaController:panel");
+    $app->post("/firmas/asignar" , "SGFirmaController:asignar");
+    $app->patch("/firmas/{id}/estado" , "SGFirmaController:estado");
+    $app->post("/firmas/{id}/reasignar" , "SGFirmaController:reasignar");
+    $app->post("/firmas/{id}/llave" , "SGFirmaController:generarLlave");
     $app->post("/firmas/save" , "SGFirmaController:save");
     $app->get("/firmas/findByIdEmpresa/{id}" , "SGFirmaController:getFindByIdEmpresa");
     $app->get("/firmas/all" , "SGFirmaController:findAll");

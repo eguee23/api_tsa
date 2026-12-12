@@ -113,6 +113,21 @@ return function($container)
       return new \App\Controllers\SGEmailController;
     };
 
+    $container["SGIndicadoresPermisosController"] = function()
+    {
+      return new \App\Controllers\SGIndicadoresPermisosController;
+    };
+
+    $container["PerfilController"] = function()
+    {
+      return new \App\Controllers\PerfilController;
+    };
+
+    $container["SGTelegramController"] = function()
+    {
+      return new \App\Controllers\SGTelegramController;
+    };
+
     $container["SGVehiculoController"]  = function()
     {
       return new \App\Controllers\SGVehiculoController;
@@ -136,6 +151,10 @@ return function($container)
 
     $container["SGPermisosVehiculoController"]= function() {
       return new \App\Controllers\SGPermisosVehiculoController;
+    };
+
+    $container["SGFirmaEmpleadoController"]= function() {
+      return new \App\Controllers\SGFirmaEmpleadoController;
     };
 
     $container["SGVehiculoGeneralidadesController"] = function(){

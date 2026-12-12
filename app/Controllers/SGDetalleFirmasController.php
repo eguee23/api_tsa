@@ -358,6 +358,7 @@ AND han_sg_empleados_generalidades.active = "Y";  */
         ->join("han_sg_vehiculos" ,"han_sg_vehiculos.vehiculo_id" , "=" , "han_sg_permisos_vehiculos.vehiculo_id")
         ->join("users" , "users.id" , "=","han_sg_permisos_vehiculos.conductor_id")
         ->where("han_sg_permisos_vehiculos.permiso_id" , "=" , $idPermiso)
+        ->where("han_sg_permisos_vehiculos.estado" , "=" , 1)
         ->get();
 
         return $getVehiculos;

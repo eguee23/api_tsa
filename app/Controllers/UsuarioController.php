@@ -5,6 +5,8 @@ namespace App\Controllers;
 use App\Models\Usuario;
 use App\Requests\CustomRequestHandler;
 use App\Response\CustomResponse;
+use App\Security\AuthUser;
+use App\Services\LlaveFirma;
 use Psr\Http\Message\ResponseInterface as Response;
 use Psr\Http\Message\RequestInterface as Request;
 use Respect\Validation\Validator as v;
@@ -33,6 +35,11 @@ class UsuarioController
     //**/EDIT USUARIO */
     public function updatedUserMailAndPass(Request $request , Response $response , $id)
     {
+        if(!$this->adminDeEmpresaDe($request , CustomRequestHandler::routeId($id)))
+        {
+            return $this->customResponse->is400Response($response , "No autorizado");
+        }
+
         $this->validator->validate($request , [
             "password" => v::notEmpty(),
             "email" => v::notEmpty()
@@ -47,7 +54,7 @@ class UsuarioController
 
         $passwordHash = $this->hashPassword(CustomRequestHandler::getParam($request,"password"));
 
-        $this->usuario->where(["id" => $id])->update(
+        $this->usuario->where("id" , "=" , CustomRequestHandler::routeId($id))->update(
             [
                 "password" => $passwordHash,
                 "email" => CustomRequestHandler::getParam($request , "email"),
@@ -163,34 +170,19 @@ class UsuarioController
     */
     public function generateFirmaElectronica(Request $request , Response $response , $id)
     {
-        $path = '/home/internet/public_html/apps/Files/usuarios/frmEOL/'.$id["id"];
-        
-        if (!is_dir($path)) 
+        $idUser = CustomRequestHandler::routeId($id);
+        if(!$this->esPropioOAdmin($request , $idUser))
         {
-            mkdir($path, 0777, true);
+            return $this->customResponse->is400Response($response , "No autorizado");
         }
 
-        $new_key_pair = openssl_pkey_new(array(
-            "private_key_bits" => 2048,
-            "private_key_type" => OPENSSL_KEYTYPE_RSA,
-        ));
-        openssl_pkey_export($new_key_pair, $private_key_pem);
+        $error = LlaveFirma::generar($idUser);
+        if($error)
+        {
+            return $this->customResponse->is400Response($response , $error);
+        }
 
-        $details = openssl_pkey_get_details($new_key_pair);
-        $public_key_pem = $details['key'];
-         
-         
-        file_put_contents($path.'/private_key1.pem', $private_key_pem);
-        file_put_contents($path.'/public_key1.pem', $public_key_pem); 
-
-        $this->usuario->where(["id" => $id])->update([
-                "private_key" => $private_key_pem,
-                "public_key" => $public_key_pem,
-        ]);
-
-        $responseMessage = "firma creada";
-
-        $this->customResponse->is200Response($response , $responseMessage);
+        return $this->customResponse->is200Response($response , "firma creada");
     }
 
     /*
@@ -198,11 +190,16 @@ class UsuarioController
     */
     public function findKeyById(Request $request , Response $response , $id)
     {
-        $getFindKeyById = $this->usuario->selectRaw(
-                            "private_key , public_key"
-                            )->where(["id" => $id])->get();
+        // Antes devolvía la llave PRIVADA de cualquier usuario. Ahora: solo la pública y solo la propia.
+        $sesion = AuthUser::fromRequest($request);
+        if(!$sesion || (int) $sesion->id !== CustomRequestHandler::routeId($id))
+        {
+            return $this->customResponse->is400Response($response , "No autorizado");
+        }
 
-        $this->customResponse->is200Response($response , $getFindKeyById);
+        $publica = $this->usuario->where("id" , "=" , (int) $sesion->id)->value("public_key");
+
+        return $this->customResponse->is200Response($response , [["public_key" => $publica , "private_key" => null]]);
     }
 
     /*
@@ -212,6 +209,13 @@ class UsuarioController
 
     public function updatedPassword(Request $request , Response $response , $id)
     {
+        // Restablecer la contraseña de otro usuario: solo ADMIN_ADMIN y de su empresa.
+        // El propio usuario cambia la suya en PATCH /usuarios/me/password (pide la actual).
+        if(!$this->adminDeEmpresaDe($request , CustomRequestHandler::routeId($id)))
+        {
+            return $this->customResponse->is400Response($response , "No autorizado");
+        }
+
         $this->validator->validate($request , [
             "password" => v::notEmpty()
         ]);
@@ -225,7 +229,7 @@ class UsuarioController
 
         $passwordHash = $this->hashPassword(CustomRequestHandler::getParam($request,"password"));
 
-        $this->usuario->where(["id" => $id])->update(["password" => $passwordHash] );
+        $this->usuario->where("id" , "=" , CustomRequestHandler::routeId($id))->update(["password" => $passwordHash] );
 
         $responseMessage = "contraseña actualizada";
 
@@ -271,67 +275,49 @@ class UsuarioController
     /**    updated imagen */
     public function changeImagen(Request $request , Response $response)
     {
-        $this->validator->validate($request , [
-
-            "id_usuario" => v::notEmpty()
-        ]);
-
-        if($this->validator->failed())
+        $idUser = (int) CustomRequestHandler::getParam($request , "id_usuario");
+        if(!$this->esPropioOAdmin($request , $idUser))
         {
-            $responseMenssage = $this->validator->errors;
-
-            return $this->customResponse->is400Response($response , $responseMenssage);
+            return $this->customResponse->is400Response($response , "No autorizado");
         }
 
-        try{
+        $archivos = $request->getUploadedFiles();
+        $resultado = PerfilController::guardarAvatar(isset($archivos["img"]) ? $archivos["img"] : null , $idUser);
 
-            $uploadedFiles = $request->getUploadedFiles();
-
-            $file = $uploadedFiles['img'];
-
-            if($file->getError() === UPLOAD_ERR_OK)
-            {
-                $filename = $this->moveImagen($file);
-
-                $this->usuario->where("id" , "=" , CustomRequestHandler::getParam($request , "id_usuario"))->update([
-                    "url_img" => $filename
-                ]);
-
-                $responseMenssage = "Actualizado";
-
-                $this->customResponse->is200Response($response , $responseMenssage);
-            }else{
-
-                $this->customResponse->is400Response($response , "error cargue"); 
-            }
-
-            
-
-        }catch(Exception $e)
+        if(isset($resultado["error"]))
         {
-            return $this->customResponse->is400Response($response , $e->getMessage());
+            return $this->customResponse->is400Response($response , $resultado["error"]);
         }
+
+        return $this->customResponse->is200Response($response , "Actualizado");
     }
 
-    private function moveImagen($file)
+    /** ¿Es el propio usuario, o un ADMIN_ADMIN de la misma empresa? */
+    private function esPropioOAdmin($request , $idUser)
     {
-        $extension = pathinfo($file->getClientFilename(), PATHINFO_EXTENSION);
-
-        $basename = bin2hex(random_bytes(8)); // see http://php.net/manual/en/function.random-bytes.php
-
-        $filename = sprintf('%s.%0.8s', $basename, $extension);
-
-        $path      = "/home/internet/public_html/apps/Files/profile";
-
-        if (!is_dir($path)) {
-
-            mkdir($path, 0777, true);
+        $sesion = AuthUser::fromRequest($request);
+        if(!$sesion || !$idUser)
+        {
+            return false;
         }
-
-        $file->moveTo("/home/internet/public_html/apps/Files/profile/$filename");
-
-        return $filename;
+        if((int) $sesion->id === (int) $idUser)
+        {
+            return true;
+        }
+        return $this->adminDeEmpresaDe($request , $idUser);
     }
+
+    private function adminDeEmpresaDe($request , $idUser)
+    {
+        $sesion = AuthUser::fromRequest($request);
+        if(!$sesion || $sesion->role !== "ADMIN_ADMIN")
+        {
+            return false;
+        }
+        return $this->usuario->where("id" , "=" , (int) $idUser)->where("id_empresa" , "=" , $sesion->id_empresa)->exists();
+    }
+
+
 
 
          

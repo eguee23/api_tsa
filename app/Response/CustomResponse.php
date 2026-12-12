@@ -13,7 +13,7 @@ class CustomResponse
             ->withHeader("Content-Type","application/json")
             ->withHeader('Access-Control-Allow-Origin', '*')
             ->withHeader('Access-Control-Allow-Methods', 'GET, POST, PUT, DELETE, OPTIONS')
-            ->withHeader('Access-Control-Allow-Headers', 'X-Requested-With,Content-Type,Accept,Origin,Authorization');
+            ->withHeader('Access-Control-Allow-Headers', 'X-Requested-With,Content-Type,Accept,Origin,Authorization,X-Auth-Token');
     }
 
     public function is200Pdf($response , $pdf)
@@ -23,7 +23,7 @@ class CustomResponse
                 ->withHeader("Content-Type" , "application/pdf")
                 ->withHeader('Access-Control-Allow-Origin', '*')
                 ->withHeader('Access-Control-Allow-Methods', 'GET, POST, PUT, DELETE, OPTIONS')
-                ->withHeader('Access-Control-Allow-Headers', 'X-Requested-With,Content-Type,Accept,Origin,Authorization');
+                ->withHeader('Access-Control-Allow-Headers', 'X-Requested-With,Content-Type,Accept,Origin,Authorization,X-Auth-Token');
     }
 
     public function is200ResponseLogin($response , $responseMessage , $usuario , $menu)
@@ -40,7 +40,7 @@ class CustomResponse
                 ->withHeader("Content-Type" , "application/json")
                 ->withHeader('Access-Control-Allow-Origin', '*')
                 ->withHeader('Access-Control-Allow-Methods', 'GET, POST, PUT, DELETE, OPTIONS')
-                ->withHeader('Access-Control-Allow-Headers', 'X-Requested-With,Content-Type,Accept,Origin,Authorization');
+                ->withHeader('Access-Control-Allow-Headers', 'X-Requested-With,Content-Type,Accept,Origin,Authorization,X-Auth-Token');
         
             
     }
@@ -54,7 +54,15 @@ class CustomResponse
             ->withHeader("Content-Type","application/json")
             ->withHeader('Access-Control-Allow-Origin', '*')
             ->withHeader('Access-Control-Allow-Methods', 'GET, POST, PUT, DELETE, OPTIONS')
-            ->withHeader('Access-Control-Allow-Headers', 'X-Requested-With,Content-Type,Accept,Origin,Authorization');
+            ->withHeader('Access-Control-Allow-Headers', 'X-Requested-With,Content-Type,Accept,Origin,Authorization,X-Auth-Token');
+    }
+
+    public function is401Response($response,$responseMessage)
+    {
+        $responseMessage = json_encode(["success"=>false,"response"=>$responseMessage]);
+        $response->getBody()->write($responseMessage);
+        return $response->withStatus(401)
+            ->withHeader("Content-Type","application/json");
     }
 
     public function is404Response($response,$responseMessage)
@@ -65,7 +73,7 @@ class CustomResponse
             ->withHeader("Content-Type","application/json")
             ->withHeader('Access-Control-Allow-Origin', '*')
             ->withHeader('Access-Control-Allow-Methods', 'GET, POST, PUT, DELETE, OPTIONS')
-            ->withHeader('Access-Control-Allow-Headers', 'X-Requested-With,Content-Type,Accept,Origin,Authorization');
+            ->withHeader('Access-Control-Allow-Headers', 'X-Requested-With,Content-Type,Accept,Origin,Authorization,X-Auth-Token');
     }
 
     public function is422Response($response,$responseMessage)
@@ -75,6 +83,6 @@ class CustomResponse
         return $response->withStatus(422)
             ->withHeader('Access-Control-Allow-Origin', '*')
             ->withHeader('Access-Control-Allow-Methods', 'GET, POST, PUT, DELETE, OPTIONS')
-            ->withHeader('Access-Control-Allow-Headers', 'X-Requested-With,Content-Type,Accept,Origin,Authorization');
+            ->withHeader('Access-Control-Allow-Headers', 'X-Requested-With,Content-Type,Accept,Origin,Authorization,X-Auth-Token');
     }
 }

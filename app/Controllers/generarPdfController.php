@@ -2,464 +2,275 @@
 
 namespace App\Controllers;
 
-use App\Models\SGPermisoEmpleado;
-use App\Models\SGEmpleadoGeneralidades;
-use App\Models\SGPermiso;
-use App\Models\SGPermisosPeligros;
-use App\Models\SGDetalleFirmas;
-use App\Models\SGPermisoAptitud;
 use App\Requests\CustomRequestHandler;
 use App\Response\CustomResponse;
+use App\Security\AuthUser;
+use App\Services\PdfDocumento as Pdf;
+use Illuminate\Database\Capsule\Manager as DB;
 use Psr\Http\Message\ResponseInterface as Response;
 use Psr\Http\Message\RequestInterface as Request;
-use Respect\Validation\Validator as v;
-use App\Validation\Validator;
-use Dompdf\Dompdf;
 
+/**
+ * GET /pdf/permiso/{id}[?inline=1]
+ * PDF del permiso de trabajo en alturas: datos generales, trabajadores, listas de chequeo
+ * (EPP, EPCC, herramientas y condición de salud), AST y grupo de aprobación.
+ * Solo permisos de la empresa del usuario de la sesión.
+ */
 class generarPdfController
 {
-   private  $dompdf;
+    const CARGOS = ["aprobo" => "Aprobó", "revisostt" => "Revisión SST", "coordaltura" => "Coordinador de alturas"];
+    const CHEQUEO = ["EPP" => "Elementos de protección personal (EPP)", "EPCC" => "Equipos contra caídas (EPCC)", "Herramientas" => "Herramientas"];
 
-   private $permiso;
+    protected $customResponse;
 
-   private  $permisoEmpleado;
-
-   private $listEmpleados;
-
-   private $empleadoGeneralidades;
-
-   private $permisoPeligros;
-
-   private $detalle_firmas;
-
-   private $customResponse;
-
-   private $html;
-
-   protected $permisoAptitud;
-
-   public function __construct()
-   {
-    $this->dompdf = new Dompdf();
-
-    $this->permisoEmpleado = new SGPermisoEmpleado();
-
-    $this->permiso = new SGPermiso();
-
-    $this->empleadoGeneralidades = new SGEmpleadoGeneralidades();
-
-    $this->permisoPeligros = new SGPermisosPeligros();
-
-    $this->detalle_firmas = new SGDetalleFirmas();
-
-    $this->customResponse = new CustomResponse();
-
-    $this->permisoAptitud = new SGPermisoAptitud();
-   }
-
-    public function permisoAlturas(Request $request , Response $response , $id)    
+    public function __construct()
     {
-       try{
-        $options = $this->dompdf->getOptions();
-        $options->set(array('isRemoteEnabled' => true));
-        $this->dompdf->setOptions($options);
-        //generando cabeceras;
-        $this->first();
-        $this->cabeceras($id);
-        $this->empleados($id);
-        $this->genealidadades($id);
-        //peligros
-        $this->peligros($id);
-        //firmas
-        $this->grupo_aprobacion($id);
-        $this->last();
-        $this->dompdf->loadHtml($this->html);
-        $this->dompdf->setPaper("letter");
-        $this->dompdf->render();
-        $name = "Permiso_trabajo_".$id["id"];
-        $pdf = $this->dompdf->stream($name , ["Attachment" => 1]);
-
-        $this->customResponse->is200Pdf($response , $pdf);
-
-        } catch (Dompdf\Exception\Exception $e) {
-          $responseMessage = $e->getMessage();
-          $this->customResponse->is400Response($response, $responseMessage);
-        }catch(Exception $e)
-        {
-          $responseMessage = $e->getMessage();
-    
-          $this->customResponse->is400Response($response , $responseMessage);
-        }
+        $this->customResponse = new CustomResponse();
     }
 
-    public function first()
-    { 
-      $this->html = '
-      <html lang="en">
-      <head>
-          <meta charset="UTF-8">
-          <meta name="viewport" content="width=device-width, initial-scale=1.0"> 
-          <style>
-          .marca-agua {
-            position: fixed;
-            top: 40%;
-            left: 30%;
-            transform: rotate(-45deg);
-            font-size: 40px;
-            color: rgba(0, 0, 0, 0.1);
-            opacity: 0.5;
-            z-index: -1000;
-        }
-          </style>
-      </head>
-      <body>
-          <div class="marca-agua">CABLE Y TV YOPAL SAS <br>CABLE Y TV YOPAL SAS<br>CABLE Y TV YOPAL SAS</div>
-      ';
-    }
-
-    private function last()
+    public function permisoAlturas(Request $request, Response $response, $args)
     {
-      $this->html .= '</body></html>';
-    }
-
-    private function cabeceras($id)
-    {
-        $permiso = $this->permiso->selectRaw("han_sg_permiso_trabajo.id_permiso, 
-        han_sg_permiso_trabajo.fecha_inicio , han_sg_permiso_trabajo.hora_inicio,
-        han_sg_permiso_trabajo.fecha_cierre, han_sg_permiso_trabajo.hora_cierre,
-        han_sg_permiso_trabajo.lugar_de_trabajo, 
-        CASE WHEN han_sg_permiso_trabajo.estado = 1 THEN 'Abierto'
-        WHEN han_sg_permiso_trabajo.estado = 2 THEN 'Cerrado'
-        WHEN han_sg_permiso_trabajo.estado = 0 THEN 'Anulado' END as estado,
-        han_sg_permiso_trabajo.prefijo, han_sg_permiso_trabajo.indicativo,
-        han_sg_tipos_trabajo.nombre , count(han_sg_permisos_empleados.id_permisos_empleado) as cant")
-        ->join("han_sg_tipos_trabajo" , "han_sg_tipos_trabajo.id_tipo" , "=" , "han_sg_permiso_trabajo.id_permiso_trabajo")
-        ->join("han_sg_permisos_empleados" , "han_sg_permisos_empleados.id_permiso_trabajo" , "=" , "han_sg_permiso_trabajo.id_permiso")
-        ->where(["id_permiso" => $id])->get();
-        //$this->html .= $permiso[0];
-        $html = '
-        <table style="width: 100%" cellspacing="0" cellpadding="0" border="0">
-        <tbody>
-          <tr>
-          <td style="width:20%; text-align:center; padding:5px">
-          <img src="https://apps.internetinalambrico.com.co/Files/In.jpg" width="80px"/>
-          </td>
-            <td>
-             <div
-             style="
-            background: #00438A;
-            color: #fff;
-                padding: 5px;
-                text-align: center !important;
-              "> 
-              <h3 style:"font-family:font-family: sans-serif;">PERMISOS DE TRABAJO EN ALTURAS</h3>
-               </div>
-            </td>
-          </tr>
-        </tbody>
-      </table>
-      <div style="padding: 0 20px !important ;">
-      <div style="text-align:center; background:#58D68D;color:#fff;">
-      <h4 style:"font-family:font-family: sans-serif; ">Permiso # '.$permiso[0]->prefijo.' '.$permiso[0]->indicativo.' / Estado : '.$permiso[0]->estado.'</h4>
-      </div>
-      </div>
-      <!--iniciar con encabezado-->
-      <div style="padding:0 20px 0 20px ; ">
-      <table style="width: 100%" cellspacing="0" cellpadding="0" border="1px">
-      <tbody>
-        <tr>
-          <td width="33%">
-            <b>Fecha: </b>'.$permiso[0]->fecha_inicio.'
-          </td>
-          <td width="33%">
-          <b>Hora Inicio: </b>'.$permiso[0]->hora_inicio.'
-          </td>
-          <td width="33%">
-          <b>Tipo de trabajo: </b>'.$permiso[0]->nombre.'
-          </td>
-        </tr>
-        <tr>
-           <td colspan="2"><b>N° de personas que ejecutan la labor: </b>'.$permiso[0]->cant.'</td>
-           <td><b>Lugar de trabajo: </b>'.$permiso[0]->lugar_de_trabajo.' </td>
-        </tr>
-        <tr>
-          <td colspan="3" style="text-align:center;">
-          <p style="font-size:10px">1. Si las condiciones iniciales bajo las cuales se autoriza este permiso de trabajo
-          cambian, se debe suspender el trabajo y realizar las acciones correctivas pertinentes, para poder continuar con la labor.</p></td>
-        </tr>
-        <tr>
-           <td colspan="3" style="text-align:center">
-            <p style="font-size:10px">IMPORTANTE !!HACER MANTENIMIENTO DE ELEMENTOS DE PROTECCIÓN Y EQUIPOS CONTRA CAÍDA EN ALTURAS CADA 8 DÍAS</p>
-           </td>
-        </tr>
-        
-      </tbody>
-    </table>
-    
-    
-      </div>
-        
-      '.$this->subtitulo("I. PERMISO CONCEDIDO A").'
-      ';
-      $this->html .= $html;
-
-        //return $html2;
-//#00438A
-    }
-    function subtitulo($name)
-    {
-      /*return '<div style="padding: 0 20px !important ; margin:0; background:red">
-      <div style="text-align:center; background:#58C3D6;color:#fff; margin:0;padding:0">
-      <h4 style:"font-family:font-family: sans-serif; ">'.$name.'</h4>
-      </div>
-      </div>';*/
-      return '<div style="text-align:center;padding:0 20px;">
-      <div style="background:#58C3D6><b style="font-size:10px">'.$name.'</b></div>
-      </div>';
-    }
-
-    function empleados($id)
-    {
-      
-      /**select users.user , datos_personales.documento , datos_personales.cargo ,
-                case 
-              WHEN han_sg_permisos_empleados.firma ='' or han_sg_permisos_empleados.firma is null THEN 'No firmado'
-              else 'Firmado' end as firmas
-              from han_sg_permisos_empleados
-              inner join users on users.id = han_sg_permisos_empleados.id_user
-              left join datos_personales on datos_personales.id_user = users.id
-            where  han_sg_permisos_empleados.id_permiso_trabajo = 4; */
-      $list  = $this->permisoEmpleado->selectRaw("han_sg_permisos_empleados.id_user, users.user , datos_personales.documento , datos_personales.cargo ,
-      case 
-      WHEN han_sg_permisos_empleados.firma ='' or han_sg_permisos_empleados.firma is null THEN 'No firmado'
-      else 'Firmado' end as firmas")
-              ->join("users" , "users.id" , "=" , "han_sg_permisos_empleados.id_user")
-              ->leftjoin("datos_personales" , "datos_personales.id_user", "=" ,"users.id")
-              ->where(["han_sg_permisos_empleados.id_permiso_trabajo" => $id])->get();
-  
-      $empleados = "";
-      $conteo =1;
-      foreach($list as $item)
-      {
-        $empleados = $empleados.'<tr style="font-family: Arial; font-size: 10px;"><td>T'.$conteo.'</td><td>'.$item->user.'</td><td>'.$item->documento.'</td><td>'.$item->cargo.'</td><td>'.$item->firmas.'</td></tr>';
-
-        $conteo++;
-      }
-   
-      $this->listEmpleados = $list;
-      $html = '<div style="padding:0px 20px 0 20px;margin:0;"><table style="width: 100%" cellspacing="0" cellpadding="0" border="1px">
-      <thead>
-      <tr>
-      <th>Item</th>
-      <th>Nombre</th>
-      <th>N° cédula</th>
-      <th>Cargo</th>
-      <th>Estado</th>
-      </tr>
-      </thead>
-      '.$empleados.'
-       
-    </table></div>';
-
-    $this->html .= $html;
-       
-    }
-
-
-    //generalidades
-    function genealidadades($permiso)
-    {
-      $html = $this->subtitulo("II. LISTAS DE CHEQUEO");
-      $generalidad = ["EPP","EPCC","Herramientas"];
-      $count = 1;
-      foreach($this->listEmpleados as $item){
-        //$html .= '<div style="padding:0 20px; background:green "> Trabajador'.$count;
-        $html .= '<div style="padding:0 20px;"><table style="width: 100%" cellspacing="0" cellpadding="0" border="1px">  
-                    <tr>
-                      <td><strong>Trabajador'.$count.'</strong></td>
-                    </tr>';
-          foreach($generalidad as $gene)
-          {
-            $html .= $this->createGeneralidad($item->id_user , $gene , $permiso);
-            
-          }
-        $html .= $this->condicion_actual($item->id_user , $permiso);
-        $html .= "</table></div>";
-          $count++;
-      }
-
-      $this->html .= $html;
-    }
-
-    function condicion_actual($user  , $permiso)
-    {
-      $html = '';
-      $aptitud = $this->permisoAptitud->selectRaw("han_sg_generalidades.nombre , han_sg_empleado_aptitud.respuesta")
-              ->join("han_sg_empleado_aptitud" , "han_sg_empleado_aptitud.id_permiso_aptitud" , "=" , "han_sg_permiso_aptitud.id_permiso_aptitud")
-              ->join("han_sg_generalidades" , "han_sg_generalidades.id_generalidades" , "=" , "han_sg_empleado_aptitud.id_generalidades")
-              ->where(["han_sg_permiso_aptitud.id_permiso" => $permiso])
-              ->where(["han_sg_permiso_aptitud.id_user" => $user])
-              ->where(["han_sg_generalidades.tipo" => "Condición Actual"])
-              ->where(["han_sg_generalidades.estado" => 1])
-              ->get();
-      if($aptitud->count() > 0)
-      {
-        $html .= '<tr><td><table style="width: 100%" border="1px"><tr><td colspan="2" 
-        style="font-size:10px; background:#58C3D6; color:white;"><b>Reporte de condiciones de salud</b></td></tr>';
-        foreach($aptitud as $item)
-        {
-          $color = "#c83110";
-          if($item->respuesta == "No")
-          {
-            $color = "#12d132";
-          }
-
-          $html .= '<tr><td style="font-size:10px;">'.$item->nombre.'</td><td style="background:'.$color.'; color:white; font-size:10px">'.$item->respuesta.'</td></tr>';
+        $usuario = AuthUser::fromRequest($request);
+        if (!$usuario) {
+            return $this->customResponse->is401Response($response, "Sesión no válida");
         }
 
-        $html .= '</table></td></tr>';
+        $permiso = DB::table("han_sg_permiso_trabajo as p")
+            ->leftJoin("han_sg_tipos_trabajo as t", "t.id_tipo", "=", "p.id_permiso_trabajo")
+            ->leftJoin("users as u", "u.id", "=", "p.id_usuario")
+            ->where("p.id_permiso", "=", CustomRequestHandler::routeId($args))
+            ->where("p.id_empresa", "=", $usuario->id_empresa)
+            ->first(["p.*", "t.nombre as tipo", "u.user as creador"]);
+
+        if (!$permiso) {
+            return $this->customResponse->is404Response($response, "Permiso no encontrado");
+        }
+
+        try {
+            $html = Pdf::html([
+                "titulo" => "Permiso de trabajo en alturas",
+                "numero" => trim($permiso->prefijo . " " . $permiso->indicativo),
+                "estado" => [1 => "Abierto", 2 => "Cerrado", 0 => "Anulado"][(int) $permiso->estado] ?? "",
+                "empresa" => Pdf::empresa($permiso->id_empresa)
+            ], $this->cuerpo($permiso));
+
+            $bytes = Pdf::render($html, $usuario->user);
+        } catch (\Throwable $e) {
+            error_log("PDF permiso " . $permiso->id_permiso . ": " . $e->getMessage());
+            return $this->customResponse->is400Response($response, "No se pudo generar el PDF");
+        }
+
+        $inline = CustomRequestHandler::getParam($request, "inline") == "1";
+        return Pdf::responder($response, $bytes, "Permiso_" . $permiso->prefijo . "_" . $permiso->indicativo, $inline);
+    }
+
+    // ------------------------------------------------------------------ contenido
+
+    private function cuerpo($p)
+    {
+        $e = [Pdf::class, "e"];
+        $id = (int) $p->id_permiso;
+        $empleados = $this->empleados($id);
+        $cierre = Pdf::fecha($p->fecha_cierre);
+        if ($cierre !== "—" && Pdf::hora($p->hora_cierre)) { $cierre .= " · " . Pdf::hora($p->hora_cierre); }
+
+        $html = Pdf::datos([
+            ["Fecha de inicio", Pdf::fecha($p->fecha_inicio) . " · " . Pdf::hora($p->hora_inicio)],
+            ["Tipo de trabajo", $e($p->tipo ?: "—")],
+            ["Lugar de trabajo", $e($p->lugar_de_trabajo ?: "—")],
+            ["Responsable", $e($p->creador ?: "—")],
+            ["Personas que ejecutan la labor", count($empleados)],
+            ["Cierre", $cierre]
+        ], 3);
+
+        $html .= Pdf::nota("Si las condiciones iniciales bajo las cuales se autoriza este permiso de trabajo cambian, se debe suspender el trabajo y realizar las acciones correctivas pertinentes para poder continuar con la labor.");
+        $html .= Pdf::nota("IMPORTANTE: hacer mantenimiento de los elementos de protección y equipos contra caídas en alturas cada 8 días.", "aviso");
+
+        // I. Trabajadores
+        $html .= Pdf::seccion("I.", "Permiso concedido a");
+        $html .= '<table class="tabla"><tr><th class="n">#</th><th>Nombre</th><th>Identificación</th><th>Cargo</th><th>Firma</th></tr>';
+        foreach ($empleados as $i => $t) {
+            $html .= '<tr><td class="n">T' . ($i + 1) . '</td><td><b>' . $e($t->user) . '</b></td><td>' . $e($t->documento ?: "—")
+                . '</td><td>' . $e($t->cargo ?: "—") . '</td><td>' . $this->estadoFirma($t->firma) . '</td></tr>';
+        }
+        if (!$empleados) { $html .= '<tr><td colspan="5" class="suave">Sin trabajadores registrados</td></tr>'; }
+        $html .= "</table>";
+
+        // II. Listas de chequeo por trabajador
+        $html .= Pdf::seccion("II.", "Listas de chequeo");
+        $chequeo = $this->chequeo($id);
+        $salud = $this->salud($id);
+        foreach ($empleados as $i => $t) {
+            $html .= '<div class="trab"><div class="trab-cab"><b>T' . ($i + 1) . '</b> &nbsp;' . $e($t->user) . '</div><div class="trab-cuerpo">';
+            foreach (self::CHEQUEO as $tipo => $titulo) {
+                $items = $chequeo[$t->id_user][$tipo] ?? [];
+                $html .= '<div class="grupo">' . $e($titulo) . '</div>';
+                $html .= $items ? $this->items($items) : '<div class="suave">Sin registros</div>';
+            }
+            $html .= '<div class="grupo">Reporte de condiciones de salud</div>';
+            $html .= isset($salud[$t->id_user]) ? $this->items($salud[$t->id_user], true) : '<div class="suave">Sin registros</div>';
+            $html .= '</div></div>';
+        }
+
+        // III. AST
+        $html .= Pdf::seccion("III.", "Análisis seguro de trabajo (AST)");
+        $peligros = $this->peligros($id);
+        $html .= '<table class="tabla"><tr><th style="width:24%">Peligro</th><th style="width:33%">Consecuencias</th><th>Controles</th></tr>';
+        foreach ($peligros as $pel) {
+            $controles = array_filter(explode("||", (string) $pel->controles));
+            $html .= '<tr><td><b>' . $e($pel->nombre) . '</b>' . ($pel->clasificacion ? '<div class="suave">' . $e($pel->clasificacion) . '</div>' : "")
+                . '</td><td>' . $e($pel->consecuencias) . '</td><td>'
+                . ($controles ? '<ul class="controles"><li>' . implode("</li><li>", array_map($e, $controles)) . '</li></ul>' : '<span class="suave">—</span>')
+                . '</td></tr>';
+        }
+        if (!$peligros) { $html .= '<tr><td colspan="3" class="suave">Sin peligros registrados</td></tr>'; }
+        $html .= "</table>";
+
+        // IV. Aprobación
+        $html .= Pdf::seccion("IV.", "Grupo de análisis y aprobación");
+        $html .= Pdf::nota("Acepto este análisis y considero que la tarea/actividad/operación se puede ejecutar cumpliendo con los controles existentes y recomendaciones descritos en este PTSA (permiso de trabajo seguro en alturas).");
+        $firmas = $this->firmas($id);
+        if ($firmas) {
+            $html .= '<table class="firmas">';
+            foreach (array_chunk($firmas, 3) as $fila) {
+                $html .= "<tr>";
+                foreach ($fila as $f) {
+                    $html .= '<td><div class="firma-cargo">' . $e(self::CARGOS[$f->cargo_firma] ?? $f->cargo_firma) . '</div>'
+                        . '<div class="firma-nombre">' . $e($f->user) . '</div>'
+                        . '<div class="suave">' . $e($f->documento ? "C.C. " . $f->documento : "") . ($f->cargo ? " · " . $e($f->cargo) : "") . '</div>'
+                        . $this->selloFirma($f->url_firma, $f->fecha_firma) . '</td>';
+                }
+                for ($i = count($fila); $i < 3; $i++) { $html .= "<td style=\"border:0\"></td>"; }
+                $html .= "</tr>";
+            }
+            $html .= "</table>";
+        } else {
+            $html .= '<div class="suave">Este permiso no tiene firmas de aprobación asignadas.</div>';
+        }
+        $html .= Pdf::nota("<b>AST periférico:</b> revisión de las condiciones en el sitio de trabajo para identificar aquellos peligros originados por el medio ambiente, actividades simultáneas u otras del entorno NO identificadas en el AST de la tarea. Igualmente se deben establecer las medidas de control requeridas.");
 
         return $html;
-      }
     }
 
-
-    function createGeneralidad($user, $gene , $permiso)
+    /** Lista de ítems en 3 columnas con su estado */
+    private function items(array $items, $salud = false)
     {
-      /**SELECT emp.inspeccion,ge.nombre FROM han_sg_empleados_generalidades emp 
-       * inner join han_sg_generalidades ge on emp.generalidades_id = ge.id_generalidades
-       *  where emp.permiso_id = 4 and emp.empleado_id = 30 and ge.tipo = "EPP" and emp.active = "Y" */
-      $empleado_generalidad  = $this->empleadoGeneralidades->selectRaw("han_sg_empleados_generalidades.inspeccion ,han_sg_generalidades.nombre")
-                            ->join("han_sg_generalidades" , "han_sg_generalidades.id_generalidades" , "=" , "han_sg_empleados_generalidades.generalidades_id")
-                            ->where(["han_sg_empleados_generalidades.permiso_id" => $permiso])
-                            ->where(["han_sg_empleados_generalidades.empleado_id" => $user])
-                            ->where(["han_sg_generalidades.tipo" => $gene])
-                            ->get();
-      //$html = '<div style="background:red;"><h3>'.$gene.'</h3>';
-      $html = '<tr>
-                  <td style="font-size:10px; background:#58C3D6; color:white;"> <strong>'.$gene.'</strong></td> </tr> <tr><td>';
-      
-      if($empleado_generalidad->count() > 0)
-      {
-        foreach($empleado_generalidad as $item)
-        {
-          $color = '#BBBBBB';
-          if($item->inspeccion =='Bueno')
-          { 
-            $color ="#DAF7A6";
-          }elseif($item->inspeccion=='Malo')
-          {
-            $color = "#FCB0A2";
-          }
-          $html .= '<div style="display:inline-block; padding:2px;font-size:10px; background:'.$color.'; border-radius:25% 10%;"><strong>'.$item->nombre.':</strong> '.$item->inspeccion.'</div>';
+        $e = [Pdf::class, "e"];
+        $html = '<table class="items">';
+        foreach (array_chunk($items, 3) as $fila) {
+            $html .= "<tr>";
+            foreach ($fila as $it) {
+                $v = (string) $it["valor"];
+                if ($salud) {
+                    $ico = $v === "No" ? '<span class="ico-ok">✓</span>' : ($v === "Si" ? '<span class="ico-mal">✗</span>' : '<span class="ico-na">–</span>');
+                    $txt = $v === "Si" ? ' <b class="ico-mal">Sí</b>' : ($v === "No" ? ' <span class="suave">No</span>' : ' <span class="suave">Sin respuesta</span>');
+                } else {
+                    $ico = $v === "Bueno" ? '<span class="ico-ok">✓</span>' : ($v === "Malo" ? '<span class="ico-mal">✗</span>' : '<span class="ico-na">–</span>');
+                    $txt = $v === "Malo" ? ' <b class="ico-mal">Malo</b>' : "";
+                }
+                $html .= '<td>' . $ico . ' ' . $e($it["nombre"]) . $txt . '</td>';
+            }
+            for ($i = count($fila); $i < 3; $i++) { $html .= "<td></td>"; }
+            $html .= "</tr>";
         }
-      }else{
-        $html .= '<div>Sin registros</div>';
-      }
-
-      $html .="</td></tr>";
-
-      return $html;
-
-      
+        return $html . "</table>";
     }
 
-    /**Listas de peligros 
-     * @param idPermiso
-     * SELECT hsp.nombre , hsp.consecuencias , GROUP_CONCAT(hsc.nombre SEPARATOR ',') as controles  FROM han_sg_permisos_peligros hspp 
-  INNER JOIN han_sg_peligros hsp on hsp.id_peligro  = hspp.peligro_id 
-  LEFT JOIN han_sg_controles hsc ON hsc.id_peligro  = hsp.id_peligro 
-  WHERE hspp.permiso_id =2
-  GROUP BY hspp.permiso_peligro_id 
-    */
-
-    public function peligros($permiso)
+    private function estadoFirma($ruta)
     {
-       
-      $html = $this->subtitulo("III. ANALISIS SEGURO DE TRABAJO - AST ");
-      $peligros = $this->permisoPeligros->selectRaw(
-                      "han_sg_peligros.nombre , han_sg_peligros.consecuencias , GROUP_CONCAT(han_sg_controles.nombre SEPARATOR ',') as controles"
-                    )->join("han_sg_peligros" , "han_sg_peligros.id_peligro" , "=" , "han_sg_permisos_peligros.peligro_id")
-                    ->leftjoin("han_sg_controles" , "han_sg_controles.id_peligro" , "=" , "han_sg_peligros.id_peligro")
-                    ->where("han_sg_permisos_peligros.permiso_id", "=" , $permiso)
-                    ->groupBy("han_sg_permisos_peligros.permiso_peligro_id")->get();
-        $html .='<div style="padding: 0 20px;">
-          <table style="width: 100%" cellspacing="0" cellpadding="0" border="1px">
-          <tr>
-          <th>Peligro</th>
-          <th>Consecuencias</th>
-          <th>Controles</th>
-          </tr>
-        ';
-        foreach($peligros as $item)
-        {
-          $html .='<tr>
-          <td>'.$item->nombre.'</td>
-          <td>'.$item->consecuencias.'</td>
-          <td>'.$item->controles.'</td>
-          </tr>
-          ';
+        if (empty($ruta)) {
+            return Pdf::chip("Pendiente", "pend");
         }
-        $html .= "</table></div>";
-
-      $this->html .= $html;
+        $f = $this->fechaDeFirma($ruta);
+        return Pdf::chip("Firmado", "ok") . ($f ? ' <span class="suave">' . $f . '</span>' : "");
     }
 
-    /**
-     SELECT hsdf.id_firma , hsf.cargo , dp.documento , dp.cargo  FROM han_sg_detalle_firma hsdf 
-INNER JOIN han_sg_firmas hsf ON hsf.id  = hsdf.id_firma 
-INNER JOIN datos_personales dp ON dp.id_user = hsf.id_user 
-WHERE hsdf.id_permiso = 2
-     */
-    public function grupo_aprobacion($id)
+    private function selloFirma($ruta, $fecha)
     {
-        $html = $this->subtitulo("GRUPO DE ANALISIS Y APROBACIÓN");
-        $html .= '<div style="padding: 0 20px;">
-          <table style="width: 100%" cellspacing="0" cellpadding="0" border="1px">
-          <tr>
-          <td colspan="5">Acepto este análisis y considero que la tarea/actividad/operación se puede ejecutar cumpliendo con los controles existentes y recomendaciones descritos en este
-           PTSA.(Permiso de trabajo seguro en alturas)</td>
-           </tr>
-           <tr>
-                <th colspan="2">Nombres y apellidos</th>
-                <th>No Identificación</th>
-                <th>Cargo</th>
-                <th>Firma</th>
-           </tr>
-        ';
-        $firmas =  $this->detalle_firmas->selectRaw("han_sg_detalle_firma.id_firma , han_sg_detalle_firma.url_firma,
-        han_sg_firmas.cargo as car , 
-        datos_personales.documento  , 
-        datos_personales.cargo ,
-        users.user")
-                  ->join("han_sg_firmas" , "han_sg_firmas.id" , "=" , "han_sg_detalle_firma.id_firma")
-                  ->join("datos_personales" , "datos_personales.id_user" , "=" , "han_sg_firmas.id_user")
-                  ->join("users" , "users.id" , "=" , "datos_personales.id_user")
-                  ->where("han_sg_detalle_firma.id_permiso" , "=" , $id)->get();
-
-        foreach($firmas as $item)
-        {
-            if($item->car =="revisostt"){$tipo = "REVISIÓN SST";}else{ $tipo = "REVISO";}
-            if(empty($item->url_firma)){$firma="no firmado";}else{$firma="firmado";}
-            $html .= '<tr>
-                <td>'.$tipo.'</td>
-                <td>'.$item->user.'</td>
-                <td>'.$item->documento.'</td>
-                <td>'.$item->cargo.'</td>
-                <td>'.$firma.'</td>
-            </tr>';
+        if (empty($ruta)) {
+            return '<div class="firma-sello pend">Pendiente de firma</div>';
         }
-        $html .= '<tr>
-          <td colspan="5">AST PERIFERICO:Revisión de las condiciones en el sitio de trabajo para identificar aquellos peligros originarios por el medio ambiente ,
-          activida simultanea u otras del entorno NO identificadas en el AST de la tarea. Igualmente se debe establecer las medidas de control requeridas
-          </td></tr></table></div>';
-
-        $this->html .= $html;
+        $f = $this->fechaDeFirma($ruta) ?: Pdf::fecha($fecha);
+        return '<div class="firma-sello">✓ Firmado electrónicamente<br>' . $f . '</div>';
     }
 
-   
+    /** La ruta del archivo de firma empieza con la fecha y hora: ".../2026-11-27 13:26:53_8390_firma.dat" */
+    private function fechaDeFirma($ruta)
+    {
+        if (preg_match('/(\d{4}-\d{2}-\d{2}) (\d{2}:\d{2}:\d{2})_/', basename((string) $ruta), $m)) {
+            return Pdf::fecha($m[1]) . " " . Pdf::hora($m[2]);
+        }
+        return "";
+    }
 
-  
+    // ------------------------------------------------------------------ consultas
+
+    private function empleados($id)
+    {
+        return DB::table("han_sg_permisos_empleados as pe")
+            ->join("users as u", "u.id", "=", "pe.id_user")
+            ->leftJoin("datos_personales as dp", "dp.id_user", "=", "u.id")
+            ->where("pe.id_permiso_trabajo", "=", $id)
+            ->orderBy("pe.id_permisos_empleado")
+            ->get(["pe.id_user", "u.user", "dp.documento", "dp.cargo", "pe.firma"])->all();
+    }
+
+    /** [id_user][tipo] => [[nombre, valor]] (solo ítems que aplican: active = 'Y') */
+    private function chequeo($id)
+    {
+        $out = [];
+        $rows = DB::table("han_sg_empleados_generalidades as eg")
+            ->join("han_sg_generalidades as g", "g.id_generalidades", "=", "eg.generalidades_id")
+            ->where("eg.permiso_id", "=", $id)
+            ->where("eg.active", "=", "Y")
+            ->whereIn("g.tipo", array_keys(self::CHEQUEO))
+            ->orderBy("g.nombre")
+            ->get(["eg.empleado_id", "g.tipo", "g.nombre", "eg.inspeccion"]);
+        foreach ($rows as $r) {
+            $out[$r->empleado_id][$r->tipo][] = ["nombre" => $r->nombre, "valor" => $r->inspeccion];
+        }
+        return $out;
+    }
+
+    /** [id_user] => [[nombre, valor]] */
+    private function salud($id)
+    {
+        $out = [];
+        $rows = DB::table("han_sg_permiso_aptitud as pa")
+            ->join("han_sg_empleado_aptitud as ea", "ea.id_permiso_aptitud", "=", "pa.id_permiso_aptitud")
+            ->join("han_sg_generalidades as g", "g.id_generalidades", "=", "ea.id_generalidades")
+            ->where("pa.id_permiso", "=", $id)
+            ->where("g.tipo", "=", "Condición Actual")
+            ->orderBy("g.id_generalidades")
+            ->get(["pa.id_user", "g.nombre", "ea.respuesta"]);
+        foreach ($rows as $r) {
+            $out[$r->id_user][] = ["nombre" => $r->nombre, "valor" => $r->respuesta];
+        }
+        return $out;
+    }
+
+    private function peligros($id)
+    {
+        DB::statement("SET SESSION group_concat_max_len = 16384");
+        return DB::select("SELECT pel.nombre, pel.consecuencias, c.nombre clasificacion,
+                    GROUP_CONCAT(ctl.nombre ORDER BY ctl.id_control SEPARATOR '||') controles
+                FROM han_sg_permisos_peligros pp
+                JOIN han_sg_peligros pel ON pel.id_peligro = pp.peligro_id
+                LEFT JOIN han_sg_clasificacion c ON c.id_clasificacion = pel.id_clasificacion
+                LEFT JOIN han_sg_controles ctl ON ctl.id_peligro = pel.id_peligro
+                WHERE pp.permiso_id = ?
+                GROUP BY pp.permiso_peligro_id, pel.nombre, pel.consecuencias, c.nombre
+                ORDER BY c.nombre, pel.nombre", [$id]);
+    }
+
+    private function firmas($id)
+    {
+        return DB::table("han_sg_detalle_firma as d")
+            ->join("han_sg_firmas as f", "f.id", "=", "d.id_firma")
+            ->join("users as u", "u.id", "=", "f.id_user")
+            ->leftJoin("datos_personales as dp", "dp.id_user", "=", "u.id")
+            ->where("d.id_permiso", "=", $id)
+            ->orderByRaw("FIELD(f.cargo, 'aprobo', 'revisostt', 'coordaltura')")
+            ->get(["f.cargo as cargo_firma", "u.user", "dp.documento", "dp.cargo", "d.url_firma", "d.fecha_firma"])->all();
+    }
 }
-
-?>

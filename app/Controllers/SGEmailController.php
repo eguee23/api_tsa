@@ -19,6 +19,7 @@ use Psr\Http\Message\ResponseInterface as Response;
 use Psr\Http\Message\RequestInterface as Request;
 use Respect\Validation\Validator as v;
 use App\Validation\Validator;
+use App\Security\AuthUser;
 use PHPMailer\PHPMailer\PHPMailer;
 use PHPMailer\PHPMailer\Exception;
 use PHPMailer\PHPMailer\SMTP;
@@ -85,11 +86,7 @@ class SGEmailController
 	public function sendMailFirma(Request $request , Response $response)
 	{
 		$this->validator->validate($request , [
-			"id_user" => v::notEmpty(),
-			"email"	 => v::notEmpty(),
-			"user"  => v::notEmpty(),
 			"id_permiso" => v::notEmpty(),
-			"id_empresa" => v::notEmpty(),
 		]);
 
 		if ($this->validator->failed()) {
@@ -99,10 +96,23 @@ class SGEmailController
 			return $this->customResponse->is400Response($response , $responseMessage);
 		}
 
+		// Destinatario y usuario salen del token, nunca del body
+		$usuario = AuthUser::fromRequest($request);
+		if(!$usuario || empty($usuario->email))
+		{
+			return $this->customResponse->is400Response($response , "Usuario sin correo registrado");
+		}
+
+		$espera = $this->segundosParaReenviar($usuario);
+		if($espera > 0)
+		{
+			return $this->customResponse->is400Response($response , "Espere ".$espera." segundos para pedir otro código");
+		}
+
 		/**
 		 * Validar permisos
 		 */
-		$errors = $this->valid_permiso_trabajo(CustomRequestHandler::getParam($request , "id_permiso") , CustomRequestHandler::getParam($request , "id_user"));
+		$errors = $this->valid_permiso_trabajo(CustomRequestHandler::getParam($request , "id_permiso") , $usuario->id);
 		if($errors)
 		{
 			$responseMessage = $errors;
@@ -112,24 +122,34 @@ class SGEmailController
 		}
 
 		#consultar plantilla para enviar
-		$getPlantillaEmpresa = $this->plantilla(CustomRequestHandler::getParam($request , "id_empresa"));
+		$getPlantillaEmpresa = $this->plantilla($usuario->id_empresa);
 
 		#generamos token
 		$getToken = $this->generateTokenFirma();
 		 
-		#enviamos msm mail
-		$getSendMail = $this->sendFunctionMail($getPlantillaEmpresa , $getToken , CustomRequestHandler::getParam($request , "email") , CustomRequestHandler::getParam($request , "user"));
+		$idPermiso = CustomRequestHandler::getParam($request , "id_permiso");
 
-		if (!$getSendMail) {
-			
-			$responseMessage = "error enviando correo";
+		#enviamos msm mail
+		$getSendMail = $this->sendFunctionMail($getPlantillaEmpresa , $getToken , $usuario->email , $usuario->user);
+
+		#enviamos por telegram si la empresa tiene el bot activo y el usuario está vinculado
+		$telegram = (new SGTelegramController())->enviarCodigoFirma($usuario , $getToken , $idPermiso);
+		$telegramOk = $telegram && $telegram["ok"];
+
+		if (!$getSendMail && !$telegramOk) {
+
+			$responseMessage = $telegram ? "error enviando correo y Telegram: ".$telegram["error"] : "error enviando correo";
 
 			return $this->customResponse->is400Response($response , $responseMessage);
 		}
 		#actualizar token en user agrega tiempo de expirar
-		$setTokenUser = $this->updatedTokenUsuario(CustomRequestHandler::getParam($request , "id_user") , $getToken);
+		$setTokenUser = $this->updatedTokenUsuario($usuario->id , $getToken);
+
+		$canales = [];
+		if ($getSendMail) { $canales[] = "correo"; }
+		if ($telegramOk) { $canales[] = "telegram"; }
 		#enviar por whatsapp
-		$id = CustomRequestHandler::getParam($request , "id_user");
+		$id = $usuario->id;
 		$datos_personales =  $this->datosPersonales->where("id_user" , "=" , $id)->get();
         //$whatsapp = "";
         foreach($datos_personales as $item)
@@ -146,14 +166,18 @@ class SGEmailController
 			}*/
         }
 
-		$responseMessage = "enviado";
+		$responseMessage = [
+			"mensaje" => "enviado",
+			"canales" => $canales,
+			"telegram_error" => ($telegram && !$telegram["ok"]) ? $telegram["error"] : null
+		];
 
 		$this->customResponse->is200Response($response , $responseMessage);
 	}
 
 	/**Validate permiso de trabajo por usuario */
 
-	private function valid_permiso_trabajo($permiso , $user)
+	public function valid_permiso_trabajo($permiso , $user)
 	{
 		//buscar integrante del permiso
 		$integrante = $this->permisosEmpleados->where(["id_permiso_trabajo"=>$permiso])->where(["id_user"=>$user])->count();
@@ -212,19 +236,14 @@ class SGEmailController
 
 			//buscar si agrego vehiculo	
 
-			$vehiculo = $this->permisoVehiculo->where(["permiso_id"=>$permiso])->get();
+			$vehiculo = $this->permisoVehiculo->where(["permiso_id"=>$permiso])->where("estado" , "=" , 1)->get();
 			if($vehiculo->count() > 0)
 			{
-				$vehiculo_id = 0;
 				$inspeccion = [];
 
-				foreach($vehiculo as $id)
-				{
-					$vehiculo_id = $id->permiso_vehiculo_id;
-				}
-				
+				// Todos los vehículos activos del permiso (antes solo se revisaba el último)
 				$query = $this->vehiculoGeneralidades->join("han_sg_generalidades" , "han_sg_generalidades.id_generalidades" , "=" , "han_sg_vehiculos_generalidades.generalidades_id")
-								->where(["permiso_vehiculo_id"=>$vehiculo_id])
+								->whereIn("permiso_vehiculo_id" , $vehiculo->pluck("permiso_vehiculo_id")->all())
 									->get();
 				
 				foreach($query as $item)
@@ -360,8 +379,7 @@ class SGEmailController
 	public function validateToken(Request $request , Response $response )
 	{
 		$this->validator->validate($request , [
-			"token" => v::notEmpty(),
-			"id_user" => v::notEmpty()
+			"token" => v::notEmpty()
 		]);
 
 		if ($this->validator->failed()) {
@@ -372,7 +390,12 @@ class SGEmailController
 		}
 
 		#traemos info de cliente
-		$getInfoToken = $this->findUserById(CustomRequestHandler::getParam($request , "id_user"));
+		$usuario = AuthUser::fromRequest($request);
+		if(!$usuario)
+		{
+			return $this->customResponse->is400Response($response , "Usuario no autenticado");
+		}
+		$getInfoToken = $this->findUserById($usuario->id);
 
 		#fecha de expiracion
 		$fecha_caducidad = date("Y-m-d H:i:s");
@@ -390,7 +413,7 @@ class SGEmailController
 		#validamos si el token es igual al enviado
 		$token_pw = CustomRequestHandler::getParam($request , "token");
 
-		if($getInfoToken["token_pw"] != $token_pw)
+		if(empty($getInfoToken["token_pw"]) || !hash_equals((string) $getInfoToken["token_pw"] , strtolower(trim((string) $token_pw))))
 		{
 			$responseMessage = "token errado";
 
@@ -401,6 +424,43 @@ class SGEmailController
 
 		$this->customResponse->is200Response($response  , $responseMessage);
 
+	}
+
+	/**
+	 * Verifica el código del usuario (máx. 120 s) y lo consume para que no se reutilice.
+	 * @return true|string
+	 */
+	public function consumirToken($id_user , $token)
+	{
+		$info = $this->findUserById($id_user);
+
+		if(empty($info["token_pw"]) || empty($info["fecha_caducidad"]))
+		{
+			return "Solicite un código primero";
+		}
+		if(time() - strtotime($info["fecha_caducidad"]) > 120)
+		{
+			return "El código expiró, solicite uno nuevo";
+		}
+		if(!hash_equals((string) $info["token_pw"] , strtolower(trim((string) $token))))
+		{
+			return "Código incorrecto";
+		}
+
+		$this->usuario->where("id" , "=" , $id_user)->update(["token_pw" => null]);
+
+		return true;
+	}
+
+	/** Evita reenviar códigos seguidos: 60 s entre envíos */
+	public function segundosParaReenviar($usuario)
+	{
+		if(empty($usuario->token_pw) || empty($usuario->fecha_caducidad))
+		{
+			return 0;
+		}
+		$pasados = time() - strtotime($usuario->fecha_caducidad);
+		return $pasados < 60 ? 60 - $pasados : 0;
 	}
 
 	public function findUserById($id)

@@ -18,6 +18,10 @@ use Psr\Http\Message\ResponseInterface as Response;
 use Psr\Http\Message\RequestInterface as Request;
 use Respect\Validation\Validator as v;
 use App\Validation\Validator;
+use App\Security\AuthUser;
+use App\Security\PermisoGuard;
+use App\Models\Usuario;
+use Illuminate\Database\Capsule\Manager as DB;
 
 
 
@@ -75,14 +79,16 @@ class SGPermisosEmpleadosController
     }
 
     /**
-     * ENPOINT POST 
+     * ENPOINT POST  { id_permiso_trabajo, id_user }
+     * Agrega un integrante al permiso. Solo el creador del permiso o un perfil
+     * no técnico de la misma empresa, y solo con el permiso abierto.
+     * También lo usa SGPermisoController::save para agregar al creador.
      */
     public function save(Request $request , Response $response)
     {
         $this->validator->validate($request , [
             "id_permiso_trabajo" => v::notEmpty(),
-            "id_user" => v::notEmpty(),
-            "id_empresa" => v::notEmpty()
+            "id_user" => v::notEmpty()
         ]);
 
         if($this->validator->failed())
@@ -91,36 +97,59 @@ class SGPermisosEmpleadosController
 
             return $this->customResponse->is400Response($response , $responseMessage);
         }
-        if($this->verifyExistEmpleado(CustomRequestHandler::getParam($request , "id_user")))
-        {
-            $responseMessage = "Empleado ya seleccionado";
 
-            return $this->customResponse->is400Response($response , $responseMessage);
+        $usuario = AuthUser::fromRequest($request);
+        $permiso = PermisoGuard::editable($usuario , CustomRequestHandler::getParam($request , "id_permiso_trabajo"));
+
+        if(is_string($permiso))
+        {
+            return $this->customResponse->is400Response($response , $permiso);
+        }
+
+        $id_user = (int) CustomRequestHandler::getParam($request , "id_user");
+
+        // El integrante debe ser de la misma empresa del permiso
+        $empleado = Usuario::where("id" , "=" , $id_user)
+                        ->where("id_empresa" , "=" , $permiso->id_empresa)
+                        ->first();
+
+        if(!$empleado)
+        {
+            return $this->customResponse->is400Response($response , "El empleado no pertenece a la empresa");
+        }
+
+        $yaEnEste = $this->sgPermisoEmpleado
+                        ->where("id_permiso_trabajo" , "=" , $permiso->id_permiso)
+                        ->where("id_user" , "=" , $id_user)
+                        ->count();
+
+        if($yaEnEste > 0)
+        {
+            return $this->customResponse->is400Response($response , $empleado->user." ya es integrante de este permiso");
+        }
+
+        if($this->verifyExistEmpleado($id_user))
+        {
+            return $this->customResponse->is400Response($response , $empleado->user." ya está en otro permiso abierto");
         }
 
         $this->sgPermisoEmpleado->create([
-            "id_permiso_trabajo" => CustomRequestHandler::getParam($request , "id_permiso_trabajo") , 
-            "id_user"   => CustomRequestHandler::getParam($request , "id_user"),
-            "id_empresa" => CustomRequestHandler::getParam($request , "id_empresa")
+            "id_permiso_trabajo" => $permiso->id_permiso,
+            "id_user"   => $id_user,
+            "id_empresa" => $permiso->id_empresa
         ]);
-        $id = CustomRequestHandler::getParam($request , "id_user");
 
-        $datos_personales =  $this->datosPersonales->where("id_user" , "=" , $id)->get();
-        $whatsapp = "";
-        foreach($datos_personales as $item)
+        /* Notificación por WhatsApp (desactivada)
+        $datos = $this->datosPersonales->where("id_user" , "=" , $id_user)->first();
+        if($datos && !empty($datos->celular))
         {
-            $whatsapp = $item->celular;
-        }
-        if(!empty($whatsapp))
-        {
-            $msm = "Ha sigo agregado a un permiso de trabajo ingrese al portal web y diligencielo https://apps.internetinalambrico.com.co/int";
-            //$this->wsSendMessage->send_text($whatsapp , $msm);
-        }
+            $msm = "Ha sido agregado a un permiso de trabajo ingrese al portal web y diligencielo https://apps.internetinalambrico.com.co/int";
+            $this->wsSendMessage->send_text($datos->celular , $msm);
+        }*/
 
-        $responseMessage  = "creado";
-
-        $this->customResponse->is200Response($response , $responseMessage);
+        return $this->customResponse->is200Response($response , "creado");
     }
+
     /**
      * ENDPOINT GET empleado de permiso asignado
      * select users.user , users.email from han_sg_permisos_empleados
@@ -141,59 +170,52 @@ class SGPermisosEmpleadosController
 
     public function deleteById(Request $request , Response $response , $id)
     {
-        //consultar informacion del permiso
-        $permisoEmpleado = $this->sgPermisoEmpleado->where(["id_permisos_empleado" => $id])->get();
+        $permisoEmpleado = $this->sgPermisoEmpleado->where("id_permisos_empleado" , "=" , CustomRequestHandler::routeId($id))->first();
 
-        if($permisoEmpleado->count() > 0)
+        if(!$permisoEmpleado)
         {
-        $id_usuario = $permisoEmpleado[0]->id_user;
-        $id_permiso = $permisoEmpleado[0]->id_permiso_trabajo;
-        //echo $id_permiso." ".$id_usuario;
-        //buscar si esta como conductor
+            return $this->customResponse->is400Response($response , "El integrante no existe");
+        }
+
+        $permiso = PermisoGuard::editable(AuthUser::fromRequest($request) , $permisoEmpleado->id_permiso_trabajo);
+
+        if(is_string($permiso))
+        {
+            return $this->customResponse->is400Response($response , $permiso);
+        }
+
+        $id_usuario = $permisoEmpleado->id_user;
+        $id_permiso = $permisoEmpleado->id_permiso_trabajo;
+
+        if($id_usuario == $permiso->id_usuario)
+        {
+            return $this->customResponse->is400Response($response , "No se puede quitar al creador del permiso");
+        }
+
         $conductor = $this->permisoVehiculo->where("permiso_id" , "=" , $id_permiso)->where("conductor_id" , "=" , $id_usuario)->count();
 
         if($conductor > 0)
         {
-            $responseMessage = "Empleado se encuentra como conductor";
-
-            return $this->customResponse->is400Response($response , $responseMessage);
-        }
-        //eliminamos el usuario 
-        
-        //han_sg_empleados_generalidades consultamos 
-        $findGeneralidads = $this->sgEmpleadoGeneralidades->where("empleado_id", "=", $id_usuario)->where("permiso_id" , "=" , $id_permiso)->get();
-        if($findGeneralidads->count() > 0)
-        {
-            //proceder a eliminar registros
-            //echo $findGeneralidads;
-            //$this->sgEmpleadoGeneralidades->whereIn("empleado_generalidades_id" , [$findGeneralidads])->delete();
-            foreach ($findGeneralidads as $key)
-            {
-                $this->sgEmpleadoGeneralidades->where("empleado_generalidades_id" , "=" , $key->empleado_generalidades_id)->delete();
-            }
+            return $this->customResponse->is400Response($response , "El empleado está registrado como conductor; quítelo primero del vehículo");
         }
 
-        //han_sg_permisos_observaciones 
-        $findObservaciones = $this->sgObservaciones->where("id_usuario" , "=" , $id_usuario)->where("id_permiso" , "=" , $id_permiso)->get();
+        // Se borra todo lo del integrante en este permiso, o nada si algo falla
+        DB::connection()->transaction(function() use ($id , $id_usuario , $id_permiso) {
 
-        if($findObservaciones->count() > 0 )
-        { 
-            //$this->sgObservaciones->whereIn("id_observacion" , [$findObservaciones])->delete();
-            foreach($findObservaciones as $item)
-            {
-                $this->sgObservaciones->where("id_observacion" , "=" , $item->id_observacion)->delete();
-            }
-        }
+            $this->sgEmpleadoGeneralidades
+                ->where("empleado_id" , "=" , $id_usuario)
+                ->where("permiso_id" , "=" , $id_permiso)
+                ->delete();
 
-        $this->sgPermisoEmpleado->where(["id_permisos_empleado" => $id])->delete();
+            $this->sgObservaciones
+                ->where("id_usuario" , "=" , $id_usuario)
+                ->where("id_permiso" , "=" , $id_permiso)
+                ->delete();
 
-        $responseMessage = "Eliminado";
+            $this->sgPermisoEmpleado->where("id_permisos_empleado" , "=" , CustomRequestHandler::routeId($id))->delete();
+        });
 
-        $this->customResponse->is200Response($response  , $responseMessage); 
-        }else{
-
-            $this->customResponse->is400Response($response  , "no existe el id"); 
-        }
+        return $this->customResponse->is200Response($response , "Eliminado");
     }
 
     /*
@@ -448,72 +470,114 @@ class SGPermisosEmpleadosController
     SELECT * from han_sg_empleados_generalidades WHERE han_sg_empleados_generalidades.permiso_id = 34 and han_sg_empleados_generalidades.empleado_id = 10 
     */
 
+    /**
+     * ENDPOINT POST /permisosEmpleados/firmarEmpleado  { id_permiso, token }
+     * Antes firmaba con el id_empleado del body y SIN verificar el código.
+     * Ahora firma solo al usuario de la sesión y exige el código vigente.
+     */
     public function firmarEmpleado(Request $request , Response $response )
     {
         $this->validator->validate($request , [
             "id_permiso" => v::notEmpty(),
-            "id_empleado" => v::notEmpty()
-           // "id_permisos_empleado" => v::notEmpty()
+            "token" => v::notEmpty()
         ]);
 
         if ($this->validator->failed()) {
-
-            $responseMessage = $this->validator->errors;
-
-            return $this->customResponse->is400Response($response , $responseMessage);
+            return $this->customResponse->is400Response($response , $this->validator->errors);
         }
-        #consultamos el id_permiso_empleado de la tabla 
-        $getIdPermisoEmpleado = $this->sgPermisoEmpleado->selectRaw("id_permisos_empleado")->where("id_permiso_trabajo" ,"=" ,CustomRequestHandler::getParam($request , "id_permiso"))->where("id_user" , "=" , CustomRequestHandler::getParam($request , "id_empleado"))->get();
-        
-        #reconrremos la info
-        foreach($getIdPermisoEmpleado as $item)
+
+        $usuario = AuthUser::fromRequest($request);
+        if(!$usuario)
         {
-            $id_permiso_empleado = $item->id_permisos_empleado;
+            return $this->customResponse->is400Response($response , "Usuario no autenticado");
         }
 
-        //consultar informacion de empleado_generalidades para firmar
-        $getDataFirma = $this->sgEmpleadoGeneralidades
-                            ->where("empleado_id", "=", CustomRequestHandler::getParam($request , "id_empleado"))
-                            ->where("permiso_id" , "=" , CustomRequestHandler::getParam($request , "id_permiso"))
-                            ->get();
-        #cargar firma
-        $carpetaUser = CustomRequestHandler::getParam($request , "id_empleado");
+        $email = new SGEmailController();
+        $token = $email->consumirToken($usuario->id , CustomRequestHandler::getParam($request , "token"));
+        if($token !== true)
+        {
+            return $this->customResponse->is400Response($response , $token);
+        }
 
-        
+        $resultado = $this->crearFirma($usuario , CustomRequestHandler::getParam($request , "id_permiso"));
+        if($resultado !== true)
+        {
+            return $this->customResponse->is400Response($response , $resultado);
+        }
+
+        return $this->customResponse->is200Response($response , "firma creada con éxito");
+    }
+
+    /**
+     * Firma el permiso con la llave privada del usuario.
+     * Debe llamarse SOLO después de verificar el código.
+     * @return true|string
+     */
+    public function crearFirma($usuario , $id_permiso)
+    {
+        $permiso = $this->sgPermiso
+                        ->where("id_permiso" , "=" , (int) $id_permiso)
+                        ->where("id_empresa" , "=" , $usuario->id_empresa)
+                        ->first();
+
+        if(!$permiso)
+        {
+            return "Permiso no encontrado";
+        }
+        if($permiso->estado != 1)
+        {
+            return "El permiso no está abierto";
+        }
+
+        $integrante = $this->sgPermisoEmpleado
+                        ->where("id_permiso_trabajo" , "=" , $permiso->id_permiso)
+                        ->where("id_user" , "=" , $usuario->id)
+                        ->first();
+
+        if(!$integrante)
+        {
+            return "No es integrante de este permiso";
+        }
+
+        $carpetaUser = (int) $usuario->id;
+
         if(!$this->validarExistFile($carpetaUser , "private_key1.pem"))
         {
-            $responseMessage = "no existe archivo pem";
-
-            return $this->customResponse->is400Response($response , $responseMessage);
+            return "No tiene firma electrónica configurada. Contacte al administrador";
         }
-        $path = '/home/internet/public_html/apps/Files/usuarios/frmEOL/'.$carpetaUser.'/private_key1.pem';
 
-        $private_key_pem = fopen($path , "r");
+        // Datos que se firman: su preoperacional en este permiso
+        $getDataFirma = $this->sgEmpleadoGeneralidades
+                            ->where("empleado_id", "=", $usuario->id)
+                            ->where("permiso_id" , "=" , $permiso->id_permiso)
+                            ->get();
 
-        $cert = fread($private_key_pem, 8192);
+        $cert = file_get_contents('/home/internet/public_html/apps/Files/usuarios/frmEOL/'.$carpetaUser.'/private_key1.pem');
 
-        fclose($private_key_pem);
-
-        openssl_sign($getDataFirma, $firma, $cert, OPENSSL_ALGO_SHA256);
-
-        //crear directorio donde va a estar la firma
-        $pathFirma = '/home/internet/public_html/apps/Files/usuarios/firmaPermisos/'.$carpetaUser;
-        
-        if (!is_dir($pathFirma)) 
+        if(!$cert || !openssl_sign((string) $getDataFirma, $firma, $cert, OPENSSL_ALGO_SHA256))
         {
-            mkdir($pathFirma, 0777, true);
+            return "No se pudo generar la firma";
         }
-        $permiso = CustomRequestHandler::getParam($request , "id_permiso");
 
-        $pathFirmaData = '/home/internet/public_html/apps/Files/usuarios/firmaPermisos/'.$carpetaUser.'/'.date("Y-m-d H:s:i").'_'.$permiso.'_firma.dat';
+        $pathFirma = '/home/internet/public_html/apps/Files/usuarios/firmaPermisos/'.$carpetaUser;
 
-        file_put_contents($pathFirmaData , $firma);
+        if (!is_dir($pathFirma))
+        {
+            mkdir($pathFirma, 0755, true);
+        }
 
-        $this->sgPermisoEmpleado->where("id_permisos_empleado" , "=" , $id_permiso_empleado)->update(["firma" => $pathFirmaData]);
+        $pathFirmaData = $pathFirma.'/'.date("Y-m-d H-i-s").'_'.$permiso->id_permiso.'_firma.dat';
 
-        $responseMessage = "firma creada con éxito";
+        if(file_put_contents($pathFirmaData , $firma) === false)
+        {
+            return "No se pudo guardar la firma";
+        }
 
-        $this->customResponse->is200Response($response , $responseMessage);
+        $this->sgPermisoEmpleado
+            ->where("id_permisos_empleado" , "=" , $integrante->id_permisos_empleado)
+            ->update(["firma" => $pathFirmaData]);
+
+        return true;
     }
 
     //validamos si existe el archivo pem

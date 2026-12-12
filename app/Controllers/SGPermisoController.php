@@ -18,6 +18,7 @@ use Psr\Http\Message\ResponseInterface as Response;
 use Psr\Http\Message\RequestInterface as Request;
 use Respect\Validation\Validator as v;
 use App\Validation\Validator;
+use App\Security\AuthUser;
 
 class SGPermisoController
 {
@@ -37,7 +38,7 @@ class SGPermisoController
 
     protected $firmaEmpresa;
 
-    protected $firmaJefes;
+    protected $firmasJefes;
 
     protected $peligros;
 
@@ -84,8 +85,6 @@ class SGPermisoController
             "fecha_inicio" => v::notEmpty(),
             "hora_inicio" => v::notEmpty(),
             "lugar_de_trabajo" => v::notEmpty(),
-            "id_usuario" => v::notEmpty(),
-            "id_empresa" => v::notEmpty(),
             "id_permiso_trabajo" => v::notEmpty()
         ]);
 
@@ -96,8 +95,21 @@ class SGPermisoController
             return $this->customResponse->is400Response($response , $responseMenssage);
         }
 
+        // El creador y la empresa salen del token, nunca del body
+        $usuario = AuthUser::fromRequest($request);
+
+        if(!$usuario)
+        {
+            return $this->customResponse->is400Response($response , "Usuario no autenticado");
+        }
+
+        $request = $request->withParsedBody(array_merge(
+            (array) $request->getParsedBody(),
+            ["id_usuario" => $usuario->id, "id_empresa" => $usuario->id_empresa]
+        ));
+
         //validar si ya esta en un permiso relacionado, de lo contratio
-        if ($this->validarExistPermiso(CustomRequestHandler::getParam($request , "id_usuario"))) {
+        if ($this->validarExistPermiso($usuario->id)) {
 
             $responseMessage = "ya registrado en un permiso";
 
@@ -138,8 +150,8 @@ class SGPermisoController
         ];
 
         $request_create_empleado_permiso = $request->withParsedBody($create_empleado_permiso);
-        
-        $this->permisosEmpleadoController->save($request_create_empleado_permiso , $response);
+
+        return $this->permisosEmpleadoController->save($request_create_empleado_permiso , $response);
 
         //$this->customResponse->is200Response($response , $responseMenssage) ;
     }
@@ -270,18 +282,20 @@ class SGPermisoController
     {
         //cambiar a post 
 
-        $idUsuario = CustomRequestHandler::getParam($request , "id_user");
+        // El usuario sale del token: se ignora cualquier id_user enviado por el cliente
+        $usuario = AuthUser::fromRequest($request);
+
+        if(!$usuario)
+        {
+            return $this->customResponse->is400Response($response , "Usuario no autenticado");
+        }
+
+        $idUsuario = $usuario->id;
+        $role = $usuario->role;
+        $idEmpresa = $usuario->id_empresa;
+
         $estado = CustomRequestHandler::getParam($request , "estado");
         $fecha = CustomRequestHandler::getParam($request , "fecha");
-        
-        $datos_user = $this->usuario->where("id" , "=" , $idUsuario)->get();
-
-        foreach($datos_user as $item)
-        {
-            $role = $item->role;
-
-            $idEmpresa = $item->id_empresa;
-        }
 
          if($role == "TECNICO_ST")
         {
@@ -407,6 +421,11 @@ class SGPermisoController
              $inspeccion = $inspeccion + $generalidades->count();
         }
 
+        if($inspeccion == 0)
+        {
+            return 0;
+        }
+
         $resultado = $conteo / $inspeccion;
 
         return $resultado;
@@ -428,6 +447,11 @@ class SGPermisoController
     private function findEstadoFirmas($idPermiso , $cantidadEmpleados , $idEmpresa)
     {
        
+        if($cantidadEmpleados <= 0)
+        {
+            return 0;
+        }
+
         $itemMedir = array("EPP" , "EPCC" , "Herramientas");
         
        (double) $sumaGeneralidades = 0;
@@ -585,30 +609,84 @@ class SGPermisoController
      * ENDPOIN DELETE inactivar enviar 0*/
     public function inactive(Request $request , Response $response , $id)
     {
+        $usuario = AuthUser::fromRequest($request);
+
+        $permiso = $this->findPermisoDeEmpresa($usuario , $id);
+
+        if(!$permiso)
+        {
+            return $this->customResponse->is404Response($response , "Permiso no encontrado");
+        }
+
+        // Anula el creador o un perfil administrador/supervisor (no técnico) de la misma empresa
+        if($permiso->id_usuario != $usuario->id && AuthUser::isTecnico($usuario))
+        {
+            return $this->customResponse->is400Response($response , "Solo el creador o un administrador puede anular el permiso");
+        }
+
+        if($permiso->estado != 1)
+        {
+            return $this->customResponse->is400Response($response , "Solo se pueden anular permisos abiertos");
+        }
+
         $this->sgPermiso
-                ->where(["id_permiso" => $id])
+                ->where(["id_permiso" => $permiso->id_permiso])
                 ->update(
                     ["estado" => 0]
                 );
-        $update = "Inactivado con éxito";
 
-        $this->customResponse->is200Response($response , $update);
+        return $this->customResponse->is200Response($response , "Inactivado con éxito");
     }
 
     /**
      * ENDPOIN DELETE cerrar permiso*/
     public function cerrado(Request $request , Response $response , $id)
     {
+        $usuario = AuthUser::fromRequest($request);
+
+        $permiso = $this->findPermisoDeEmpresa($usuario , $id);
+
+        if(!$permiso)
+        {
+            return $this->customResponse->is404Response($response , "Permiso no encontrado");
+        }
+
+        // Cierra el creador o un perfil supervisor (no técnico) de la misma empresa
+        if($permiso->id_usuario != $usuario->id && AuthUser::isTecnico($usuario))
+        {
+            return $this->customResponse->is400Response($response , "No tiene permiso para cerrar este permiso de trabajo");
+        }
+
+        if($permiso->estado != 1)
+        {
+            return $this->customResponse->is400Response($response , "Solo se pueden cerrar permisos abiertos");
+        }
+
         $this->sgPermiso
-                ->where(["id_permiso" => $id])
+                ->where(["id_permiso" => $permiso->id_permiso])
                 ->update([
                     "estado" => 2,
                     "fecha_cierre" => date("Y-m-d"),
                     "hora_cierre" => date("H:i:s")
                 ]);
-        $updated = "Cerrado con éxito";
 
-        $this->customResponse->is200Response($response , $update);
+        return $this->customResponse->is200Response($response , "Cerrado con éxito");
 
+    }
+
+    /**
+     * Busca el permiso solo si pertenece a la empresa del usuario autenticado.
+     */
+    private function findPermisoDeEmpresa($usuario , $id)
+    {
+        if(!$usuario)
+        {
+            return null;
+        }
+
+        return $this->sgPermiso
+                ->where("id_permiso" , "=" , CustomRequestHandler::routeId($id))
+                ->where("id_empresa" , "=" , $usuario->id_empresa)
+                ->first();
     }
 }

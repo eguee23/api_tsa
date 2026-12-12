@@ -1,8 +1,8 @@
-version: '3.1'
-
 services:
   db-server:
           image: mysql:5.7
+          # mysql:5.7 no tiene imagen arm64 (Apple Silicon): se emula amd64
+          platform: linux/amd64
           container_name: app-db-permisos
           restart: unless-stopped
           environment:
@@ -13,7 +13,7 @@ services:
              SERVICE_TAGS : dev
              SERVICE_NAME: mysql
           ports:
-            - "${PORT}:3306"
+            - "${PORT:-3306}:3306"
           networks:
             - app-netpermisos
   app:
