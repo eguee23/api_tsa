@@ -194,7 +194,18 @@ class SGIndicadoresPermisosController
                     ORDER BY p.fecha_inicio DESC, p.id_permiso DESC
                     LIMIT " . self::MAX_LISTA, $b);
 
-        $permisos = array_map(function ($r) use ($siPorPermiso) {
+        // Integrantes de cada permiso del rango (una sola consulta)
+        $integrantes = [];
+        foreach (DB::select("SELECT pe.id_permiso_trabajo id, u.user, NOT " . $this->vacia("pe.firma") . " firmado
+                    FROM han_sg_permisos_empleados pe
+                    JOIN han_sg_permiso_trabajo p ON p.id_permiso = pe.id_permiso_trabajo
+                    LEFT JOIN users u ON u.id = pe.id_user
+                    WHERE p.id_empresa = ? AND p.fecha_inicio BETWEEN ? AND ?
+                    ORDER BY u.user", $b) as $r) {
+            $integrantes[(int) $r->id][] = ["user" => $r->user, "firmado" => (bool) $r->firmado];
+        }
+
+        $permisos = array_map(function ($r) use ($siPorPermiso, $integrantes) {
             $t = (int) $r->trabajadores; $tf = (int) $r->trabajadores_firmados;
             $j = (int) $r->jefes; $jf = (int) $r->jefes_firmados;
             $completo = (int) $r->estado !== 0 && $tf >= $t && $jf >= $j;
@@ -212,7 +223,8 @@ class SGIndicadoresPermisosController
                 "peligros" => (int) $r->peligros,
                 "hallazgos" => (int) $r->hallazgos,
                 "aptitud_si" => $siPorPermiso[(int) $r->id_permiso] ?? 0,
-                "completo" => $completo
+                "completo" => $completo,
+                "integrantes" => $integrantes[(int) $r->id_permiso] ?? []
             ];
         }, $lista);
 
