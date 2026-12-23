@@ -5,15 +5,13 @@
 -- Los usuarios deben volver a iniciar sesión para ver el menú actualizado.
 -- =====================================================================
 
-SET @grupo_config := (SELECT id FROM han_gruop WHERE title = 'Config. Gestión' LIMIT 1);
-SET @vista_firmas := (SELECT id FROM han_views WHERE url = 'firmas/configuracion' LIMIT 1);
-
-UPDATE han_relations
-SET group_id = @grupo_config, updated_at = CURDATE()
-WHERE vistas_id = @vista_firmas
-  AND @grupo_config IS NOT NULL;
+UPDATE han_relations r
+JOIN han_views v ON v.id = r.vistas_id
+JOIN han_gruop g ON g.title LIKE 'Config. Gesti%'
+SET r.group_id = g.id, r.updated_at = CURDATE()
+WHERE v.url = 'firmas/configuracion';
 
 -- han_views.title es varchar(20)
 UPDATE han_views
 SET title = 'Firmantes', updated_at = CURDATE()
-WHERE id = @vista_firmas;
+WHERE url = 'firmas/configuracion';

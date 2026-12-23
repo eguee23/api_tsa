@@ -11,6 +11,7 @@ use App\Models\SGPermisoVehiculo;
 use App\Models\SGVehiculosGeneralidades;
 use App\Requests\CustomRequestHandler;
 use App\Response\CustomResponse;
+use App\Security\AuthUser;
 use Psr\Http\Message\ResponseInterface as Response;
 use Psr\Http\Message\RequestInterface as Request;
 use Respect\Validation\Validator as v;
@@ -181,7 +182,7 @@ AND han_sg_empleados_generalidades.active = "Y";  */
     {
             $this->validator->validate($request , [
                 "id_permiso" => v::notEmpty(),
-                "id_user"   => v::notEmpty()
+                "token" => v::notEmpty()
             ]);
 
             if($this->validator->failed())
@@ -193,7 +194,13 @@ AND han_sg_empleados_generalidades.active = "Y";  */
 
             $id_permiso = CustomRequestHandler::getParam($request , "id_permiso");
 
-            $id_user = CustomRequestHandler::getParam($request , "id_user");
+            // El firmante sale de la sesión, nunca del body
+            $usuario = AuthUser::fromRequest($request);
+            if(!$usuario)
+            {
+                return $this->customResponse->is400Response($response , "Usuario no autenticado");
+            }
+            $id_user = $usuario->id;
 
             //consultamos si el empleado ya firmo el permiso
             
@@ -253,6 +260,13 @@ AND han_sg_empleados_generalidades.active = "Y";  */
                 $responseMessage = "No existe firmas para generar";
 
                 return $this->customResponse->is400Response($response , $responseMessage);
+            }
+
+            // Al final de las validaciones: el código es de un solo uso
+            $token = (new SGEmailController())->consumirToken($id_user , CustomRequestHandler::getParam($request , "token"));
+            if($token !== true)
+            {
+                return $this->customResponse->is400Response($response , $token);
             }
 
             $encrypted = $this->encriptation($permiso);

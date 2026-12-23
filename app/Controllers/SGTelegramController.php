@@ -28,7 +28,7 @@ class SGTelegramController
 {
     const ROLES_ADMIN = ["ADMIN_ADMIN"];
     const DIAS_ENLACE = 7;
-    const MINUTOS_CODIGO = 2;
+    const MINUTOS_CODIGO = 5;
 
     const PLANTILLA_DEFECTO = "🔐 <b>Código de firma</b>\n\nHola {usuario}, su código para firmar el permiso de trabajo N° {permiso} es:\n\n<code>{codigo}</code>\n\nVence en {minutos} minutos. No lo comparta con nadie.";
 

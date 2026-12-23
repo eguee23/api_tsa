@@ -11,15 +11,14 @@ SELECT 'Config. Gestión', 'mdi mdi-settings', CURDATE(), CURDATE()
 FROM DUAL
 WHERE NOT EXISTS (SELECT 1 FROM han_gruop WHERE title = 'Config. Gestión');
 
-SET @grupo_config := (SELECT id FROM han_gruop WHERE title = 'Config. Gestión' LIMIT 1);
-
+-- Sin variables @: cada sentencia funciona aunque se ejecute sola.
+-- LIKE tolera que la tilde de "Gestión" se haya guardado con otra codificación.
 -- Mover las vistas existentes (para todos los roles que ya las tenían)
-UPDATE han_relations
-SET group_id = @grupo_config, updated_at = CURDATE()
-WHERE vistas_id IN (
-    SELECT id FROM han_views
-    WHERE url IN ('peligros', 'generalidades', 'config-empresa', 'vehiculo/list')
-);
+UPDATE han_relations r
+JOIN han_views v ON v.id = r.vistas_id
+JOIN han_gruop g ON g.title LIKE 'Config. Gesti%'
+SET r.group_id = g.id, r.updated_at = CURDATE()
+WHERE v.url IN ('peligros', 'generalidades', 'config-empresa', 'vehiculo/list');
 
 -- Nueva vista: panel de notificaciones Telegram
 INSERT INTO han_views (title, url, created_at, updated_at)
@@ -27,15 +26,14 @@ SELECT 'Notificaciones', 'notificaciones-telegram', CURDATE(), CURDATE()
 FROM DUAL
 WHERE NOT EXISTS (SELECT 1 FROM han_views WHERE url = 'notificaciones-telegram');
 
-SET @vista_notif := (SELECT id FROM han_views WHERE url = 'notificaciones-telegram' LIMIT 1);
-
 -- Solo ADMIN_ADMIN (el backend también restringe estos endpoints a ese rol)
 INSERT INTO han_relations (roles_role, group_id, vistas_id, active, created_at, updated_at)
-SELECT 'ADMIN_ADMIN', @grupo_config, @vista_notif, 'Y', CURDATE(), CURDATE()
-FROM DUAL
-WHERE NOT EXISTS (
-    SELECT 1 FROM han_relations WHERE roles_role = 'ADMIN_ADMIN' AND vistas_id = @vista_notif
-);
+SELECT 'ADMIN_ADMIN', g.id, v.id, 'Y', CURDATE(), CURDATE()
+FROM han_gruop g
+JOIN han_views v ON v.url = 'notificaciones-telegram'
+WHERE g.title LIKE 'Config. Gesti%'
+  AND NOT EXISTS (SELECT 1 FROM han_relations r WHERE r.roles_role = 'ADMIN_ADMIN' AND r.vistas_id = v.id)
+LIMIT 1;
 
 -- =====================================================================
 -- 2) TELEGRAM

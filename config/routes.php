@@ -240,7 +240,6 @@ $app->group("/seguridad" , function() use ($app){
 
     #emailsend
     $app->post("/sendMail/tokenFirma" , "SGEmailController:sendMailFirma");
-    $app->post("/tokenFirma/validate" , "SGEmailController:validateToken");
     $app->post("/firma/empleado/panel" , "SGFirmaEmpleadoController:panel");
 
     #notificaciones telegram (token de firma)

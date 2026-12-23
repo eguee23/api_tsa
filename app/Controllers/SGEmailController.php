@@ -373,61 +373,8 @@ class SGEmailController
 
 		
 	} 
-	/*
-	*ENPOINT POST validar token creado dos minutos
-	*/
-	public function validateToken(Request $request , Response $response )
-	{
-		$this->validator->validate($request , [
-			"token" => v::notEmpty()
-		]);
-
-		if ($this->validator->failed()) {
-			
-			$responseMessage = $this->validator->errors;
-
-			return $this->customResponse->is400Response($response , $responseMessage);
-		}
-
-		#traemos info de cliente
-		$usuario = AuthUser::fromRequest($request);
-		if(!$usuario)
-		{
-			return $this->customResponse->is400Response($response , "Usuario no autenticado");
-		}
-		$getInfoToken = $this->findUserById($usuario->id);
-
-		#fecha de expiracion
-		$fecha_caducidad = date("Y-m-d H:i:s");
-
-		#reduccion de fechacliente con fecha caducidad
-		$residuoFechas = strtotime($fecha_caducidad) - strtotime($getInfoToken["fecha_caducidad"]);
-
-		#validamos el valor inferior a 120 segundo
-		if($residuoFechas > 120)
-		{
-			$responseMessage = "Token Expired";
-
-			return $this->customResponse->is400Response($response , $responseMessage);
-		}
-		#validamos si el token es igual al enviado
-		$token_pw = CustomRequestHandler::getParam($request , "token");
-
-		if(empty($getInfoToken["token_pw"]) || !hash_equals((string) $getInfoToken["token_pw"] , strtolower(trim((string) $token_pw))))
-		{
-			$responseMessage = "token errado";
-
-			return $this->customResponse->is400Response($response , $responseMessage);
-		}
-
-		$responseMessage = "validado";
-
-		$this->customResponse->is200Response($response  , $responseMessage);
-
-	}
-
 	/**
-	 * Verifica el código del usuario (máx. 120 s) y lo consume para que no se reutilice.
+	 * Verifica el código del usuario (vigencia: SGTelegramController::MINUTOS_CODIGO) y lo consume para que no se reutilice.
 	 * @return true|string
 	 */
 	public function consumirToken($id_user , $token)
@@ -438,7 +385,7 @@ class SGEmailController
 		{
 			return "Solicite un código primero";
 		}
-		if(time() - strtotime($info["fecha_caducidad"]) > 120)
+		if(time() - strtotime($info["fecha_caducidad"]) > SGTelegramController::MINUTOS_CODIGO * 60)
 		{
 			return "El código expiró, solicite uno nuevo";
 		}
